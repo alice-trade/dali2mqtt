@@ -1,40 +1,78 @@
 # Configuration Guide
 
-Configuration is stored in NVS (Non-Volatile Storage) on the ESP32. You can modify these settings via the WebUI or via MQTT (JSON).
+Configuration is persisted in NVS on the ESP32. You can view and modify settings at runtime via the WebUI (`Settings` tab), or MQTT (`{base}/config/get` and `{base}/config/set`).
+
+## Runtime Configuration Parameters
 
 ## Network Settings
 
-| Setting | Description |
-| :--- | :--- |
-| `wifi_ssid` | SSID of your WiFi network (2.4GHz). |
-| `wifi_pass` | Password for WiFi. |
-| `http_domain` | mDNS domain. Default `dali-bridge` -> `http://dali-bridge.local`. |
+| JSON Field | Default | Description |
+| :--- | :--- | :--- |
+| `wifi_ssid` | `""` | SSID of your 2.4 GHz Wi-Fi network (when compiled with Wi-Fi backend). |
+| `wifi_password` | `""` | Password for the Wi-Fi network. |
+| `http_domain` | `"dalimqtt"` | mDNS hostname prefix. Accessible at `http://<http_domain>.local`. |
+| `http_user` | `"admin"` | Username for WebUI & HTTP API Basic Authentication. |
+| `http_pass` | `"dalimqttbrg12321"` | Password for WebUI & HTTP API Basic Authentication (`"admin"` in Debug builds). |
 
-## MQTT Settings
+### MQTT & Home Assistant Settings
 
-| Setting | Description |
-| :--- | :--- |
-| `mqtt_uri` | Full URI, e.g., `mqtt://192.168.1.5:1883`. |
-| `mqtt_user` | MQTT Username (optional). |
-| `mqtt_pass` | MQTT Password (optional). |
-| `client_id` | MQTT Client ID. Also used for Home Assistant discovery ID. |
-| `mqtt_base` | Root topic prefix. Default: `dali_mqtt`. |
+| JSON Field | Default | Description |
+| :--- | :--- | :--- |
+| `mqtt_uri` | `""` | Full broker URI, e.g., `mqtt://192.168.1.10:1883` or `mqtts://broker:8883`. |
+| `mqtt_user` | `""` | MQTT username (optional). |
+| `mqtt_pass` | `""` | MQTT password (optional). |
+| `mqtt_ca_cert` | `""` | Optional PEM-encoded TLS CA certificate for `mqtts://` connections.|
+| `client_id` | `"dali_<mac>"` | Unique MQTT Client ID, mDNS instance name, and Home Assistant device identifier. |
+| `mqtt_base_topic` | `"dali_bridge"` | Root MQTT topic prefix for all bridge topics. |
+| `hass_discovery_enabled` | `true` | Automatically publish Home Assistant MQTT Discovery payloads. |
+| `hass_discovery_prefix` | `"homeassistant"` | Home Assistant discovery topic prefix. |
 
-## DALI Engine
+### DALI & System Maintenance
 
-| Setting | Description |
-| :--- | :--- |
-| `dali_poll` | Interval (in ms) for background syncing of device states. Default `200000` (200s). |
+| JSON Field | Default | Description |
+| :--- | :--- | :--- |
+| `dali_poll_interval_ms` | `300000` | Full cycle interval (in ms, min `500`) for background round-robin polling of DALI devices. |
+| `telemetry_interval_sec` | `60` | Interval (in seconds) for publishing periodic bridge telemetry (`ip_addr`). |
+| `syslog_enabled` | `false` | Enable forwarding ESP-IDF logs over UDP port 514 to a remote Syslog server. |
+| `syslog_server` | `""` | IPv4 address or hostname of the remote Syslog server. |
+| `ota_url` | `""` | JSON manifest URL (e.g., GitHub Releases API endpoint) for OTA update checks. |
+| `ota_check_interval_days` | `3` | Interval in days (`0`–`90`) for automatic background OTA update checks (`0` disables auto-check). |
 
-## Updating via MQTT
+---
 
-You can push a full configuration JSON to `{base}/config/set`. The device will update NVS and reboot if network settings changed.
+## Updating Configuration via MQTT
 
+You can push a partial or complete JSON configuration object to `{base}/config/set`. The bridge validates and saves the settings to NVS, responds on `{base}/config/set/response`, and automatically reboots if network, MQTT, Client ID, or GPIO pin settings were changed.
+
+**Topic:** `dali_bridge/config/set`
 **Payload Example:**
 ```json
 {
-  "dali_poll": 60000,
+  "dali_poll_interval_ms": 120000,
   "syslog_enabled": true,
-  "syslog_srv": "192.168.1.50"
+  "syslog_server": "192.168.1.50",
+  "hass_discovery_enabled": true
 }
 ```
+
+**Response (`dali_bridge/config/set/response`):**
+```json
+{
+  "status": "ok",
+  "reboot": false
+}
+```
+
+---
+
+## Compile-Time Configuration
+
+For custom hardware or headless deployments, run `./build.sh menuconfig` (under **`DALI MQTT Bridge Settings`**) or pass CMake flags:
+
+| CMake Option / Kconfig | Description |
+| :--- | :--- |
+| `-DENABLE_ETHERNET=ON` (`CONFIG_DALI2MQTT_NET_ETHERNET`) | Use Ethernet (SPI W5500 or ESP32 Internal RMII LAN8720/IP101) instead of Wi-Fi. SPI pins are configurable in `menuconfig`. |
+| `-DDISABLE_WEBUI=ON` (`CONFIG_DALI2MQTT_ENABLE_WEBUI=n`) | Strip the HTTP server and embedded WebUI assets to reduce Flash and RAM usage. |
+| `-DDISABLE_HASS_DISCOVERY=ON` | Disable Home Assistant Auto-Discovery by default. |
+| `-DENABLE_LTO=ON` | Enable Link-Time Optimization for smaller, faster production binaries. |
+| `CONFIG_DALI2MQTT_PRECONFIGURED=y` | Headless Deployment Mode: Embed Wi-Fi STA and MQTT broker credentials at compile time so the device skips Provisioning AP mode on first boot. |

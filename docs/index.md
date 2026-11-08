@@ -4,7 +4,7 @@ layout: home
 hero:
   name: "DaliMQTT Bridge"
   text: "Professional DALI Control for ESP32"
-  tagline: "Bridge your DALI lighting directly to MQTT and Home Assistant without expensive gateways."
+  tagline: "Bridge your DALI lighting directly to MQTT and Home Assistant over Wi-Fi or Ethernet."
   actions:
     - theme: brand
       text: Get Started
@@ -30,7 +30,7 @@ features:
 
 ## Architecture
 
-The **DaliMQTT** firmware runs on an ESP32, acting as a bridge between a standard DALI Bus (requires physical DALI Driver circuit) and your MQTT Broker.
+The **DaliMQTT** firmware runs on ESP32-S3, ESP32-C6, or ESP32, acting as a real-time bridge between a physical DALI Bus and your MQTT Broker over Wi-Fi or Ethernet.
 
 ```mermaid
 graph LR
@@ -44,7 +44,7 @@ graph LR
 ```
 
 ### Key Specs
-*   **Protocol:** DALI (Forward & Backward frames)
-*   **Control:** Dimming, Groups, Scenes, Broadcast
-*   **Experimental DT8 Support:** Tunable White (Tc) & RGB (RGBWAF)
-*   **Input Devices:** Experimental support for DALI2 Input Events. Event monitoring for buttons and sensors (Instance types).
+*   **Protocol:** IEC 62386 DALI & DALI-2 (16-bit Forward, 24-bit Forward, and 8-bit Backward frames with collision detection & backoff)
+*   **Control:** DAPC Dimming, Groups (0–15), Scenes (0–15), Broadcast, and Raw Frame TX/RX
+*   **DT8 Color Control:** Tunable White (`Tc` in Mireds) & RGB / RGBWAF color channels
+*   **DALI-2 Control Devices:** 24-bit commissioning and event decoding for buttons, occupancy sensors (Part 303), and light sensors (Part 304 Lux conversion)

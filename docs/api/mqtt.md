@@ -1,12 +1,15 @@
 # MQTT API Reference
 
-The bridge uses a structured topic hierarchy.
-**Base Topic:** Defaults to `dali_mqtt`, configurable in settings.
+The bridge uses a structured topic hierarchy rooted at `{base}`. Base Topic defaults to `dali_bridge` (configurable in WebUI or via `CONFIG_DALI2MQTT_MQTT_BASE_TOPIC`).
 
 ::: tip
-`{long_addr}` refers to the 24-bit Hex address of the device (e.g., `AABBCC`).
-`{group_id}` refers to DALI Group ID (0-15).
+*   `{long_addr}` is the 6-character uppercase hexadecimal 24-bit address of a device (e.g., `0A1B2C`).
+*   `{bus_id}` is the DALI bus index (defaults to `0`).
+*   `{short_addr}` is the DALI short address (`0`–`63`).
+*   `{group_id}` is the DALI Group ID (`0`–`15`).
 :::
+
+---
 
 ## Lighting Control
 
@@ -15,24 +18,47 @@ The bridge uses a structured topic hierarchy.
 **Payload:** JSON
 ```json
 {
-  "state": "ON",          
-  "brightness": 254,      
-  "color_temp": 300,      
-  "color": {             
-    "r": 255,
-    "g": 0,
-    "b": 0
+  "state": "ON",
+  "brightness": 254,
+  "color_temp": 300,
+  "color": {
+    "r": 254,
+    "g": 128,
+    "b": 0,
+    "w": 0,
+    "a": 0,
+    "f": 0
   }
 }
 ```
+*   `state`: `"ON"` or `"OFF"` (optional if `brightness` is provided).
+*   `brightness`: `0`–`254` (clamped automatically).
+*   `color_temp`: Color temperature in Mireds for DT8 Tunable White (`Tc`) devices.
+*   `color`: RGB (`r`, `g`, `b`) and optional `w`, `a`, `f` channels (`0`–`254`) for DT8 RGBWAF devices.
+
+### Control Single Device by Short Address
+**Topic:** `{base}/light/bus/{bus_id}/short/{short_addr}/set`
+**Payload:** Same JSON structure as Single Device by Long Address.
 
 ### Control Group
-**Topic:** `{base}/light/group/{group_id}/set`
-**Payload:** Same as Single Device.
+**Topic:** `{base}/light/bus/{bus_id}/group/{group_id}/set`
+**Payload:** Same JSON structure as Single Device (supports `state`, `brightness`, `color_temp`, and `color`).
 
 ### Broadcast
 **Topic:** `{base}/light/broadcast/set`
-**Payload:** Same as Single Device. Commands sent to `0xFE` (Broadcast).
+**Payload:** JSON with `state` (`"ON"` / `"OFF"`) or `brightness` (`0`–`254`). Sent to `0xFE` (Broadcast) and automatically schedules a staggered state sync across all registered luminaires.
+
+### Scene Recall
+**Topic:** `{base}/scene/bus/{bus_id}/set`
+**Payload:**
+*   String format (used by Home Assistant): `"Scene 5"`
+*   JSON format:
+    ```json
+    {
+      "scene": 5
+    }
+    ```
+    (`scene`: `0`–`15`).
 
 ---
 
@@ -40,74 +66,149 @@ The bridge uses a structured topic hierarchy.
 
 ### Device State
 **Topic:** `{base}/light/{long_addr}/state`
-**Retain:** True
+**Retain:** `false`
 **Payload:**
 ```json
 {
   "state": "ON",
   "brightness": 200,
-  "status_byte": 4,   
-  "color_temp": 300, 
-  "color": {"r":"..."}
+  "status_byte": 4,
+  "available": true,
+  "lamp_failure": false,
+  "gear_failure": false,
+  "color_temp": 300,
+  "color": {
+    "r": 254,
+    "g": 128,
+    "b": 0
+  }
 }
 ```
 
-### Availability
-**Topic:** `{base}/light/{long_addr}/status`
-**Payload:** `online` or `offline`
-
-### Attributes (Static Info)
-**Topic:** `{base}/light/{long_addr}/attributes`
+### Group State
+**Topic:** `{base}/light/bus/{bus_id}/group/{group_id}/state`
+**Retain:** `false`
 **Payload:**
 ```json
 {
-  "device_type": 6,     
-  "gtin": "123456...",
-  "dev_min_level": 1,
-  "dev_max_level": 254,
-  "short_address": 5
+  "state": "ON",
+  "brightness": 200,
+  "color_temp": 300,
+  "color": {
+    "r": 254,
+    "g": 128,
+    "b": 0
+  }
 }
 ```
 
+### Device Attributes (Static Metadata)
+**Topic:** `{base}/light/{long_addr}/attributes`
+**Retain:** `true` (QoS 1)
+**Payload:**
+```json
+{
+  "short_address": 5,
+  "bus": 0,
+  "device_type": 6,
+  "gtin": "040083219876",
+  "dev_min_level": 1,
+  "dev_max_level": 254,
+  "dev_power_on_level": 254,
+  "dev_system_failure_level": 254
+}
+```
+
+### Device Group Memberships
+**Topic:** `{base}/light/{long_addr}/groups`
+**Retain:** `true` (QoS 1)
+**Payload:**
+```json
+{
+  "groups": [0, 2, 5]
+}
+```
+
+### Bridge Availability & System Diagnostics
+*   **`{base}/status`** (Retain: `true`, QoS 1): `online` or `offline` (LWT).
+*   **`{base}/system/fault`** (Retain: `true`, QoS 1): Physical DALI bus health status:
+    *   `{"bus_fault": "none"}`
+    *   `{"bus_fault": "short_circuit_or_no_power"}` (triggered if the DALI line is stuck low/active for > 500 ms).
+*   **`{base}/version`** (Retain: `true`): Firmware version string (e.g., `0.16.0`).
+*   **`{base}/build_time`** (Retain: `true`): ISO-8601 build timestamp.
+*   **`{base}/ip_addr`** (Retain: `true`): Bridge IPv4 address (updated on connect and every telemetry interval).
+
 ---
 
-## Input Devices & Events
+## Control Devices & Events
 
-Events from switches, motion sensors, etc.
+Events from DALI-2 push buttons, occupancy sensors (Part 303), and light sensors (Part 304).
 
 **Topic:** `{base}/event/{type}/{address}`
-*   `type`: `short`, `group`, `long` (if mapped).
-*   `address`: Short Address or Long Address.
+*   `{type}`: `long` (if the short address is mapped to a known 24-bit Long Address in the registry) or `short`.
+*   `{address}`: 6-character HEX Long Address (e.g., `FD0001`) or numeric short/group address.
 
 **Payload:**
 ```json
 {
   "type": "event",
-  "address_type": "short",
-  "address": 5,
-  "instance": 0,   
-  "event_code": 1   
+  "bus": 0,
+  "address": 1,
+  "instance": 0,
+  "instance_type": 3,
+  "event_code": 1,
+  "occupied": true,
+  "illuminance_lux": 100.0
 }
 ```
+*   When `instance_type == 3` (Occupancy Sensor, IEC 62386-303), the boolean field `occupied` is automatically added.
+*   When `instance_type == 4` (Light Sensor, IEC 62386-304), the logarithmic sensor value is automatically converted to `illuminance_lux`.
 
 ---
 
-## Management API
+## Bus Access & Sniffer Monitor
 
-### Sync Request
-Force the bridge to poll devices.
-**Topic:** `{base}/cmd/sync`
+### Live Bus Monitor
+**Topic:** `{base}/raw/monitor`
+Published for every valid frame or collision observed on the DALI bus:
+```json
+{
+  "type": "fwd16",
+  "bits": 16,
+  "data": "FE80",
+  "value": 65152
+}
+```
+`type` can be `"fwd16"`, `"fwd24"`, `"back8"`, `"collision"`, or `"noise"`.
+
+### Transmit Raw Frame
+**Topic:** `{base}/raw/tx`
 **Payload:**
 ```json
 {
-  "addr_type": "short",
-  "address": "AABBCC",
-  "delay_ms": 0
+  "id": "tx_01",
+  "data": "0B90",
+  "bits": 16,
+  "twice": false,
+  "query": true
 }
 ```
+*   `data` (or `frame`): Hex string (e.g. `"0B90"` or `"0xC10000"`) or integer.
+*   `bits`: `16` or `24` (auto-detected if `data` > `0xFFFF`).
+*   `twice`: `true` to send the frame twice within 40 ms.
+*   `query`: `true` to wait for an 8-bit backward frame reply.
+*   `id`: Optional correlation ID. If provided, the result is published to **`{base}/raw/rx`**:
+    ```json
+    {
+      "id": "tx_01",
+      "status": "ok",
+      "data": "04",
+      "value": 4
+    }
+    ```
+    (`status`: `"ok"`, `"timeout"`, or `"error"`).
 
-### Raw DALI Command
-Send raw frames to the bus.
+### Legacy Raw Command
 **Topic:** `{base}/cmd/send`
 **Payload:**
 ```json
@@ -115,23 +216,121 @@ Send raw frames to the bus.
   "addr": 5,
   "cmd": 144,
   "bits": 16,
+  "twice": false,
   "tag": "req_1"
 }
 ```
-**Response Topic:** `{base}/cmd/res` (if `tag` provided).
+**Response Topic:** `{base}/cmd/res` (if `tag` is provided): `{"tag": "req_1", "status": "ok", "response": 4}` or `{"tag": "req_1", "status": "no_reply"}`.
 
-### Bus Scan
-Trigger a full bus scan.
-**Topic:** `{base}/config/bus/scan`
-**Payload:** `{}`
+---
 
-### Assign Group
-**Topic:** `{base}/config/group/set`
-**Payload:**
+## Synchronization & Cache Replay
+
+### Replay All Cached States
+**Topic:** `{base}/cmd/query`
+**Payload:** `{}` (or empty)
+Immediately republishes all cached device states, static attributes, and group states from RAM to MQTT without polling the physical DALI bus.
+
+### Poll / Sync Request
+**Topic:** `{base}/cmd/sync`
+*   **Single Device:**
+    ```json
+    {
+      "address": "0A1B2C",
+      "delay_ms": 0
+    }
+    ```
+*   **Broadcast Staggered Sync:**
+    ```json
+    {
+      "addr_type": "broadcast",
+      "delay_ms": 200,
+      "stagger_ms": 1400
+    }
+    ```
+
+---
+
+## Configuration & Bus Management
+
+### System Configuration
+*   **Get Config:** Publish `{}` to `{base}/config/get` -> Response on `{base}/config/get/response`.
+*   **Set Config:** Publish JSON (same fields as HTTP `POST /api/config`) to `{base}/config/set` -> Response `{"status":"ok","reboot":false}` on `{base}/config/set/response`.
+
+### Bus Scan & Commissioning
+*   **Scan Bus:** `{base}/config/bus/scan` (Payload: `{}`)
+*   **Commission 16-bit Luminaires:** `{base}/config/bus/initialize` (Payload: `{}`)
+*   **Commission 24-bit Input Devices:** `{base}/config/input_device/initialize` (Payload: `{}`)
+*   **Sync Status Topic:** `{base}/config/bus/sync_status`
+    Publishes progress updates such as `{"status":"scanning"}` and `{"status":"idle","last_action":"scan_complete"}`.
+
+### Group Configuration
+*   **Get All Groups:** Publish `{}` to `{base}/config/group/get` -> Response `{"0A1B2C": [0, 1]}` on `{base}/config/group/get/response`.
+*   **Refresh Groups from Bus:** Publish `{}` to `{base}/config/group/refresh` -> Queries all devices on the bus and publishes updated memberships to `{base}/config/group/get/response`.
+*   **Add / Remove Device from Group:**
+    **Topic:** `{base}/config/group/set`
+    ```json
+    {
+      "long_address": "0A1B2C",
+      "group": 0,
+      "state": "add"
+    }
+    ```
+    (`state`: `"add"` or `"remove"`). Publishes updated membership to `{base}/light/0A1B2C/groups`.
+
+### Scene Configuration
+*   **Query Scene Levels:**
+    **Topic:** `{base}/config/scene/get`
+    **Payload:** `{"scene": 0, "bus": 0}`
+    **Response Topic:** `{base}/config/scene/get/response` -> `{"bus": 0, "scene": 0, "levels": {"0A1B2C": 254}}`.
+*   **Save Scene Levels:**
+    **Topic:** `{base}/config/scene/set`
+    **Payload:**
+    ```json
+    {
+      "scene": 0,
+      "bus": 0,
+      "levels": {
+        "0A1B2C": 254,
+        "DDEEFF": 128
+      }
+    }
+    ```
+    (or single device: `{"scene": 0, "address": "0A1B2C", "level": 254}`).
+    **Response Topic:** `{base}/config/scene/set/response` -> `{"status":"ok","scene":0}`.
+
+### Custom Device Names
+*   **Get Names:** Publish `{}` to `{base}/config/names/get` -> Response `{"0A1B2C": "Kitchen"}` on `{base}/config/names/get/response`.
+*   **Set Names:** Publish `{"0A1B2C": "Kitchen"}` to `{base}/config/names/set` -> Merges names into NVS, republishes Home Assistant Discovery if enabled, and responds on `{base}/config/names/set/response`.
+
+### Home Assistant Discovery Trigger
+*   **Topic:** `{base}/config/discovery/publish` (Payload: `{}`)
+*   Forces the bridge to republish all Home Assistant MQTT Discovery topics.
+
+---
+
+## OTA Firmware Updates
+
+### Update State
+**Topic:** `{base}/update/state` (Retain: `true`)
 ```json
 {
-  "long_address": "AABBCC",
-  "group": 0,
-  "state": "add"
+  "installed_version": "0.16.0",
+  "latest_version": "0.16.2",
+  "update_available": true,
+  "in_progress": false,
+  "update_percentage": 0,
+  "release_url": "https://github.com/alice-trade/dali2mqtt/releases/tag/v0.16.2"
 }
 ```
+
+### Check for Updates
+**Topic:** `{base}/update/check`
+*   Payload `"CHECK"` or empty: Checks the `ota_url` stored in configuration.
+*   Payload JSON: `{"manifest_url": "https://...", "save_url": true, "install": false, "force": false}` or an inline release manifest JSON.
+
+### Install Firmware Update
+**Topic:** `{base}/update/install`
+*   Payload `"INSTALL"` or empty: Installs the firmware URL from the latest manifest check.
+*   Payload JSON (Direct binary URL): `{"url": "https://example.com/daliMQTT.bin"}`.
+*   Payload JSON (Manifest check + install): `{"manifest_url": "https://...", "force": true}`.

@@ -160,7 +160,7 @@ Represents an Input Device (e.g., Button, Motion Sensor) identified by a Long Ad
           event_code: number;
           instance: number;
           type: 'short' | 'long' | 'double' | 'motion' | 'unknown';
-          Data: any;
+          data: any;
         }
         ```
 
@@ -172,7 +172,7 @@ Represents an Input Device (e.g., Button, Motion Sensor) identified by a Long Ad
 
 ## Drivers / Adapters
 
-## MqttJsAdapter
+### MqttJsAdapter
 
 Standard adapter for the popular `mqtt` (MQTT.js) library.
 
@@ -185,7 +185,7 @@ const adapter = new MqttJsAdapter(client);
 const bridge = new DaliBridge(adapter);
 ```
 
-## FunctionalDriver
+### FunctionalDriver
 
 Adapter for custom environments (e.g., Node-RED, obscure MQTT libs) where you provide the publish/subscribe functions manually.
 
@@ -205,7 +205,7 @@ adapter.simulateIncomingMessage('dali_mqtt/...', buffer);
 
 ## Types
 
-## DaliState
+### DaliState
 
 Interface representing the state of a device or group.
 
@@ -229,10 +229,9 @@ interface DaliState {
 }
 ```
 
-## ColorUtils
+### ColorUtils
 
 Helper for color conversions.
 
 *   **`static kelvinToMireds(kelvin: number): number`**
 *   **`static miredsToKelvin(mireds: number): number`**
-```

@@ -4,7 +4,8 @@ A bridge between the DALI  bus and the MQTT for ESP32 platform. This project all
 
 ## Architecture
 
-The **dali2mqtt** firmware runs on an ESP32-S3/C6/etc. as a bridge between a DALI Bus (requires a physical DALI Driver circuit) and MQTT Broker.
+The **dali2mqtt** firmware runs on ESP32-S3, ESP32-C6, or ESP32 over Wi-Fi or Ethernet (W5500 SPI / LAN8720 RMII), acting as a bidirectional gateway between a physical DALI bus transceiver and an MQTT broker.
+
 
 ```mermaid
 graph LR
@@ -35,14 +36,13 @@ graph LR
 
 ## Software Requirements
 
-1.  **ESP-IDF** (v5.4+ and v6+): [Installation Guide](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/get-started/index.html).
+1.  **ESP-IDF** (v5.4+ or v6.x): Can be installed automatically using `./bootstrap.py` or via the [official ESP-IDF guide](https://docs.espressif.com/projects/esp-idf/en/latest/esp32/get-started/index.html).
 2.  **GCC** (xtensa/riscv-esp-elf-g++): The C/C++ compiler provided by ESP-IDF.
 3.  **Git**: To clone the repository and fetching dependencies.
 4.  **CMake**: Build system. Ninja or GMake also required
 5.  **Python 3**: Required by ESP-IDF also for pytest suites.
 6.  **Node.js and npm**: To build the Web UI frontend.
 
-_bootstrap.py script can be used to download esp-idf_
 ## Building and Flashing
 
 ### 1. Clone the Repository
@@ -51,7 +51,10 @@ _bootstrap.py script can be used to download esp-idf_
 git clone <YOUR_REPO_URL>
 cd daliMQTT
 ```
-
+**Optional:** automatically download ESP-IDF and install toolchains:
+```bash
+python3 bootstrap.py -t esp32,esp32s3,esp32c6
+```
 ### 2. Project Configuration
 
 All main settings are exposed in `menuconfig`. You can change DALI pins, default parameters, and other options.
@@ -77,7 +80,7 @@ Main settings are located under the `DALI MQTT Bridge Settings` section.
 
 ### 3. Build and Flash
 
-The process consists of three steps: building, flashing the main firmware, and flashing the file system for the Web UI.
+The process consists of building and flashing the firmware.
 
 ```bash
 # Build firmware
@@ -94,31 +97,43 @@ cmake --build build
 cmake --build build --target flash
 ```
 
+Available CMake feature flags:
+*   `-DENABLE_ETHERNET=ON` — Compile for Ethernet instead of Wi-Fi.
+*   `-DDISABLE_WEBUI=ON` — Disable built-in Web UI and HTTP server.
+*   `-DDISABLE_HASS_DISCOVERY=ON` — Disable Home Assistant discovery by default.
+*   `-DENABLE_LTO=ON` — Enable Link-Time Optimization (ESP-IDF >= 6.0).
+
 ## Initial Setup (Provisioning)
 
 On the first boot, the device does not have credentials to connect to your network. It will enter provisioning mode:
 
-1.  **Connect to Wi-Fi**: The device will create an Access Point with SSID `DALI-MQTT-Bridge` and password `bridge123` (can be changed in `menuconfig`).
-2.  **Open Web UI**: Navigate to `http://dalimqtt.local` in your browser.
-3.  **Enter Credentials**: Default is `admin` / `dalimqttbrg12321`.
-4.  **Fill in the fields**:
-    *   **WiFi Settings**: SSID and password for your home Wi-Fi network.
-    *   **MQTT Settings**: Your broker URI (e.g., `mqtt://user:pass@192.168.1.100`), Client ID, and Base Topic.
-    *   **Web UI Authentication**: New username and password for Web UI access.
-5.  **Save and Restart**: Click "Save and Restart". The device will save the configuration to NVS memory and reboot, attempting to connect to your network.
+1.  **Connect to Wi-Fi AP**: SSID `DALI-MQTT-Bridge`, password `bridge123` (configurable in `menuconfig`).
+2.  **Open Web UI**: Navigate to `http://192.168.4.1` or `http://dalimqtt.local`.
+3.  **Log in**:
+    *   **Username**: `admin`
+    *   **Password**: `dalimqttbrg12321` (Release builds) or `admin` (Debug builds / default Kconfig).
+4.  **Configure Settings**:
+    *   **WiFi**: Enter your 2.4 GHz network SSID and password.
+    *   **MQTT**: Set Broker URI (e.g., `mqtt://192.168.1.10:1883` or `mqtts://broker:8883`), credentials, optional TLS CA certificate, and Base Topic (default `dali_bridge`).
+    *   **DALI Bus**: Verify RX/TX GPIO pins and bus sync interval.
+    *   **System**: Set Client ID, mDNS domain, and Web UI credentials.
+5.  **Save**: Click **Save and Complete Setup**. The bridge will save the configuration to NVS and reboot into normal operation.
 
 ## DALI Bus Setup
 
 Once the device connects to your network, you can configure devices on the DALI bus:
 
-1.  **Open Web UI**: Navigate to the device's IP address or `http://dalimqtt.local` (if mDNS is working on your network).
-2.  **Go to the "DALI Control" tab**.
-3.  **Select an Action**:
-    *   **Scan Bus**: Use this if your DALI devices already have short addresses assigned. The system will scan all 64 addresses and display found devices.
-    *   **Initialize New Devices**: Use this for new, unaddressed devices. The system will run the standard DALI commissioning procedure, find all devices without addresses, and sequentially assign them free short addresses (0 to 63).
-    *   **Configure Groups**: Switch to the "Group Assignments" tab to assign each device to one or more of the 16 DALI groups.
-    *   **Configure Scenes**: Switch to the "Scene Editor" tab to set brightness levels for each device in each of the 16 scenes. Settings are stored directly in the DALI ballasts' memory.
-4.  Found devices will be automatically saved and the bridge will begin polling them to send states to MQTT.
+1.  **Bus Tab**:
+    *   **Scan Bus**: Scans all 64 short addresses for already addressed luminaires and 24-bit input devices without altering addresses.
+    *   **Commission Luminaires**: Runs the DALI random address binary search to assign free short addresses (0–63) to new unaddressed control gear.
+    *   **Commission Sensors (24-bit)**: Commissions DALI-2 24-bit input devices (buttons, PIR/occupancy, lux sensors).
+    *   **Custom Names**: Assign friendly names to discovered devices (automatically used in Home Assistant Discovery).
+2.  **Devices Tab**:
+    *   View online/offline/fault status, GTIN, DT6/DT8 capabilities, and min/max/failure levels.
+    *   Test luminaires in real time using the ON/OFF button and brightness slider.
+3.  **Assignments Tab**:
+    *   **Group Assignments**: Toggle membership across DALI Groups `0`–`15` for each luminaire or refresh group memberships directly from the ballasts.
+    *   **Scene Editor**: Configure and save brightness levels (or `MASK` / `255` to exclude) for Scenes `0`–`15` directly into ballast memory.
 
 ## MQTT API
 
@@ -126,12 +141,12 @@ After successful configuration, the bridge will start interacting with the MQTT 
 
 ### Light Control (Command Topic)
 
-The topic structure for sending commands is:
-`{base_topic}/light/{type}/{id}/set`
+Supported command topics (`{base_topic}` defaults to `dali_bridge`):
 
-*   `{base_topic}`: Base topic configured in settings (default `dali_bridge`).
-*   `{type}`: `short` or `group`.
-*   `{id}`: Device address (0-63) or Group ID (0-15).
+*   `{base_topic}/light/{long_address}/set` — device by 24-bit HEX address (e.g., `0A1B2C`).
+*   `{base_topic}/light/bus/{bus_id}/short/{short_addr}/set` — device by short address (`0`–`63`).
+*   `{base_topic}/light/bus/{bus_id}/group/{group_id}/set` — group (`0`–`15`).
+*   `{base_topic}/light/broadcast/set` — broadcast to all devices on the bus.
 
 **Payload Example (JSON):**
 
@@ -148,7 +163,7 @@ The topic structure for sending commands is:
 ### Get State (State Topic)
 
 The bridge periodically polls devices and publishes their state to:
-`{base_topic}/light/short/{id}/state`
+`{base_topic}/light/{long_address}/state`
 
 **Payload Example (JSON):**
 
@@ -162,24 +177,19 @@ The bridge periodically polls devices and publishes their state to:
 ### Scene Control (Scene Command Topic)
 
 Activate DALI scenes by sending a command to:
-`{base_topic}/scene/set`
+`{base_topic}/scene/bus/{bus_id}/set`
 
 **Payload (Home Assistant):**
-
-Home Assistant sends a simple string value corresponding to the selected option:
-
 ```
 Scene 5
 ```
 
 **Payload (JSON):**
-
 ```json
 {
   "scene": 5
 }
 ```
-
 *   `scene`: Scene number from `0` to `15`.
 
 ### Group Management (Group Command Topic)
@@ -191,24 +201,22 @@ Add or remove a device from a group:
 
 ```json
 {
-  "short_address": 10,
+  "long_address": "0A1B2C",
   "group": 3,
   "state": "add"
 }
 ```
-*   `short_address`: Device address (0-63).
-*   `group`: Group number (0-15).
+*   `long_address`: Device 24-bit HEX address (e.g. `0A1B2C`).
+*   `group`: Group number (`0`–`15`).
 *   `state`: `"add"` or `"remove"`.
 
-The operation result is published to `{base_topic}/config/group/result`.
+The updated group mask is published to `{base_topic}/light/{long_address}/groups`.
 
-### Availability Status (Availability Topic)
+### Availability & Diagnostics
 
-The bridge reports its status in the topic:
-`{base_topic}/status`
-
-*   Payload `online`: Bridge is connected to MQTT.
-*   Payload `offline`: LWT (Last Will and Testament) message, sent by the broker if the bridge disconnects.
+*   `{base}/status` — Bridge availability (`online` / `offline` LWT).
+*   `{base}/system/fault` — Bus physical health (`{"bus_fault":"none"}` or `{"bus_fault":"short_circuit_or_no_power"}`).
+*   `{base}/ip_addr`, `{base}/version`, `{base}/build_time` — Bridge metadata.
 
 ## Development and Testing
 
@@ -229,24 +237,28 @@ cmake --build build --target pytest-unit
 # Build and run integration tests
 cmake --build build --target pytest-integration
 ```
-### Cppcheck
-To run cppcheck analysis install cppcheck and run:
+### Static Analysis
+
 ```bash
-cmake --build build --target cppcheck
+./build.sh lint -t esp32c6      # Runs clang-tidy
+./build.sh cppcheck -t esp32c6  # Runs cppcheck
 ```
 
   ## Project Structure
 
 ```
 .
-├── support/              # ESP-IDF configuration for ESP chip targets
-├── scripts/              # Helper CMake scripts
+├── docs/                 # Documentation site
+├── integration/          # Pytest-embedded firmware integration tests
 ├── Kconfig/              # Project compile-time configuration
-├── src/DaliMQTT          # Firmware source code
-│   ├── system/           # System control flow
-│   ├── dali/             # High-level DALI API
-│   ├── mqtt/             # MQTT client and Auto-Discovery logic
-│   ├── webui/            # Web UI source code (Vue.js + C++)
-│   ├── wifi/             # Wi-Fi connection manager
-└── tests/                # Source code for unit tests
+├── scripts/              # CMake scripts
+├── support/              # ESP-IDF configuration for ESP chip targets
+├── src/DaliMQTT/         # Firmware source code
+│   ├── dali/             # RMT based transciever
+│   ├── mqtt/             # MQTT client, bridge router, and Home Assistant Discovery
+│   ├── network/          # Network abstraction (Wi-Fi & Ethernet backends)
+│   ├── system/           # Firmware coordination classes
+│   ├── utils/            # Utilities
+│   └── webui/            # Embedded Web Interface
+└── tests/                # Unit test suite
 ```

@@ -49,7 +49,7 @@ const MainConfig = defineConfig({
                     text: 'DaliMQX SDK',
                     items: [
                         { text: 'Usage Guide', link: '/dalimqx/' },
-                        { text: 'API Reference', link: '/dalimqx/api-reference/' },
+                        { text: 'API Reference', link: '/dalimqx/api-reference' },
                     ]
                 }
             ]
