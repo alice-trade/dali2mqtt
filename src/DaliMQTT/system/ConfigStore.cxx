@@ -101,6 +101,8 @@ esp_err_t ConfigStore::load() {
             cfg->hassDiscoveryEnabled = (flagU8 == 1);
         if (nvs_get_u8(nvs.get(), "syslog_en", &flagU8) == ESP_OK)
             cfg->syslogEnabled = (flagU8 == 1);
+        if (nvs_get_u8(nvs.get(), "raw_mon", &flagU8) == ESP_OK)
+            cfg->rawMonitorEnabled = (flagU8 == 1);
 
         uint32_t pollMs = 0;
         if (nvs_get_u32(nvs.get(), "dali_poll", &pollMs) == ESP_OK && pollMs >= 500) {
@@ -155,6 +157,7 @@ esp_err_t ConfigStore::save(const ConfigStructure& newConfig) {
     nvs_set_u8(nvs.get(), "configured", isComplete ? 1 : 0);
     nvs_set_u8(nvs.get(), "hass_disc", newConfig.hassDiscoveryEnabled ? 1 : 0);
     nvs_set_u8(nvs.get(), "syslog_en", newConfig.syslogEnabled ? 1 : 0);
+    nvs_set_u8(nvs.get(), "raw_mon", newConfig.rawMonitorEnabled ? 1 : 0);
     nvs_set_u8(nvs.get(), "ota_days", newConfig.otaCheckIntervalDays);
 
     nvs_set_u32(nvs.get(), "dali_poll", newConfig.daliPollIntervalMs);

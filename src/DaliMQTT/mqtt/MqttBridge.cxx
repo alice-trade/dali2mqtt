@@ -22,7 +22,6 @@ MqttBridge::MqttBridge(MqttClient& mqtt, DaliDeviceRegistry& daliRegistry, DaliB
       m_discovery(m_mqtt, m_daliRegistry) {
     m_cmdQueue = xQueueCreate(CMD_QUEUE_CAPACITY, sizeof(MqttIncomingMessage));
     m_daliEventsQueue = xQueueCreate(16, sizeof(DeviceStateChangeEvent));
-    m_rawMonitorQueue = xQueueCreate(16, sizeof(DaliRawFrame));
 }
 
 MqttBridge::~MqttBridge() {
@@ -43,7 +42,12 @@ esp_err_t MqttBridge::start() {
     m_daliRegistry.setGroupStateCallback(&onDaliGroupStateChanged, this);
     m_daliRegistry.setInputEventCallback(&onDaliInputEvent, this);
     m_daliRegistry.setDeviceAttributesCallback(&onDaliDeviceAttributesLoaded, this);
-    m_daliBus.setRawSnifferCallback(&onRawBusFrameObserved, this);
+    if (cfg->rawMonitorEnabled) {
+        if (!m_rawMonitorQueue) {
+            m_rawMonitorQueue = xQueueCreate(16, sizeof(DaliRawFrame));
+        }
+        m_daliBus.setRawSnifferCallback(&onRawBusFrameObserved, this);
+    }
 
     m_ota.setProgressCallback(&onOtaProgressChanged, this);
     m_ota.setVersionCallback(&onOtaVersionReceived, this);
@@ -121,7 +125,6 @@ void MqttBridge::onMqttConnectedBridge(void* ctx) {
         "/light/bus/+/short/+/set",
         "/light/bus/+/group/+/set",
         "/scene/bus/+/set",
-        "/cmd/send",
         "/cmd/sync",
         "/cmd/query",
         "/config/get",
@@ -357,8 +360,10 @@ void MqttBridge::bridgeWorkerLoop() {
             publishDeviceStateInternal(daliEv);
         }
 
-        while (xQueueReceive(m_rawMonitorQueue, &rawFrame, 0) == pdTRUE) {
-            publishRawMonitorFrame(rawFrame);
+        if (m_rawMonitorQueue) {
+            while (xQueueReceive(m_rawMonitorQueue, &rawFrame, 0) == pdTRUE) {
+                publishRawMonitorFrame(rawFrame);
+            }
         }
     }
 
@@ -502,8 +507,6 @@ void MqttBridge::routeIncomingCommand(std::string_view topic, std::string_view p
         handleInputDeviceInitializeCommand();
     } else if (subTopic == "/config/discovery/publish") {
         publishHomeAssistantDiscovery();
-    } else if (subTopic == "/cmd/send") {
-        handleRawDaliCommand(payload);
     } else if (subTopic == "/cmd/sync") {
         handleSyncCommand(payload);
     } else if (subTopic == "/update/check") {
@@ -522,69 +525,113 @@ void MqttBridge::handleRawTxCommand(std::string_view payload) const {
         return;
     }
 
-    uint32_t rawData = 0;
-    uint8_t bits = 16;
-    bool hasData = false;
+    struct ParsedFrame {
+        uint32_t data{0};
+        uint8_t bits{16};
+        bool valid{false};
+    };
 
-    auto parseDataField = [&](JsonVariantConst v) {
+    auto parseFrame = [](JsonVariantConst v, uint8_t explicitBits) -> ParsedFrame {
+        ParsedFrame pf{};
         if (v.is<const char*>()) {
             std::string_view sv(v.as<const char*>());
             if (sv.starts_with("0x") || sv.starts_with("0X")) {
                 sv.remove_prefix(2);
             }
-            auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), rawData, 16);
-            if (ec == std::errc{}) {
-                hasData = true;
-                if (sv.length() > 4) {
-                    bits = 24;
-                }
+            const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), pf.data, 16);
+            if (ec == std::errc{} && ptr == sv.data() + sv.size() && !sv.empty() && sv.size() <= 6) {
+                pf.bits = explicitBits ? explicitBits : ((sv.size() > 4 || pf.data > 0xFFFF) ? 24 : 16);
+                pf.valid = true;
             }
         } else if (v.is<uint32_t>()) {
-            rawData = v.as<uint32_t>();
-            hasData = true;
-            if (rawData > 0xFFFF) {
-                bits = 24;
+            pf.data = v.as<uint32_t>();
+            if (pf.data <= 0xFFFFFF) {
+                pf.bits = explicitBits ? explicitBits : ((pf.data > 0xFFFF) ? 24 : 16);
+                pf.valid = true;
             }
+        }
+        if (pf.valid) {
+            pf.valid = (pf.bits == 16 && pf.data <= 0xFFFF) || (pf.bits == 24 && pf.data <= 0xFFFFFF);
+        }
+        return pf;
+    };
+
+    auto syncState = [this](const ParsedFrame& pf) {
+        if (pf.bits == 16) {
+            m_daliRegistry.processSnifferFrame(
+                DaliRawFrame{.data = pf.data, .bits = 16, .type = DaliFrameType::Forward16});
+        } else if (pf.bits == 24) {
+            m_daliRegistry.processInputDeviceFrame(
+                DaliRawFrame{.data = pf.data, .bits = 24, .type = DaliFrameType::Forward24});
         }
     };
 
-    if (!doc["data"].isNull()) {
-        parseDataField(doc["data"]);
-    } else if (!doc["frame"].isNull()) {
-        parseDataField(doc["frame"]);
-    }
-
-    if (!hasData) {
-        return;
-    }
-    if (doc["bits"].is<uint8_t>()) {
-        bits = doc["bits"].as<uint8_t>();
-    }
-
+    const uint8_t bits = doc["bits"].is<uint8_t>() ? doc["bits"].as<uint8_t>() : 0;
     const bool twice = doc["twice"].is<bool>() ? doc["twice"].as<bool>() : false;
     const bool isQuery = doc["query"].is<bool>() ? doc["query"].as<bool>() : false;
-    const auto res = m_daliBus.sendRawFrame(rawData, bits, isQuery, twice);
+    const JsonVariantConst doc_src = !doc["data"].isNull() ? doc["data"] : doc["frame"];
 
-    if (!doc["id"].isNull()) {
-        JsonDocument respDoc;
-        respDoc["id"] = doc["id"];
+    RawTransactionResult res{.err = ESP_ERR_INVALID_ARG};
+    {
+        DaliBusLock busLock(m_daliBus);
+        if (doc["dt"].is<uint8_t>()) {
+            m_daliBus.sendGearSpecial(SpecialOpCode::EnableDeviceTypeX, doc["dt"].as<uint8_t>(), false);
+        }
 
+        if (doc_src.is<JsonArrayConst>()) {
+            auto arr = doc_src.as<JsonArrayConst>();
+            const size_t count = arr.size();
+            for (size_t i = 0; i < count; ++i) {
+                const bool isLast = (i + 1 == count);
+                const auto pf = parseFrame(arr[i], isLast ? bits : 0);
+                if (!pf.valid) {
+                    res = {.err = ESP_ERR_INVALID_ARG};
+                    break;
+                }
+                res = m_daliBus.sendRawFrame(pf.data, pf.bits, isLast ? isQuery : false, isLast ? twice : false);
+                if (res.err != ESP_OK) {
+                    break;
+                }
+                if (!isLast || !isQuery) {
+                    syncState(pf);
+                }
+            }
+        } else {
+            const auto pf = parseFrame(doc_src, bits);
+            if (pf.valid) {
+                res = m_daliBus.sendRawFrame(pf.data, pf.bits, isQuery, twice);
+                if (res.err == ESP_OK && !isQuery) {
+                    syncState(pf);
+                }
+            }
+        }
+    }
+
+    if (!doc["id"].isNull() || isQuery) {
+        JsonDocument resp;
+        if (!doc["id"].isNull()) {
+            resp["id"] = doc["id"];
+        }
         if (res.err == ESP_OK) {
-            respDoc["status"] = "ok";
+            resp["status"] = "ok";
             if (isQuery && res.response.has_value()) {
                 char hexBuf[4];
                 snprintf(hexBuf, sizeof(hexBuf), "%02X", *res.response);
-                respDoc["data"] = hexBuf;
-                respDoc["value"] = *res.response;
+                resp["data"] = hexBuf;
+                resp["value"] = *res.response;
             }
+        } else if (res.err == ESP_ERR_INVALID_CRC) {
+            resp["status"] = "collision";
+            resp["data"] = "FF";
+            resp["value"] = 255;
         } else if (res.err == ESP_ERR_TIMEOUT) {
-            respDoc["status"] = isQuery ? "timeout" : "error";
+            resp["status"] = isQuery ? "timeout" : "error";
         } else {
-            respDoc["status"] = "error";
+            resp["status"] = "error";
         }
 
         char resPayload[128];
-        serializeJson(respDoc, resPayload, sizeof(resPayload));
+        serializeJson(resp, resPayload, sizeof(resPayload));
 
         char resTopic[128];
         snprintf(resTopic, sizeof(resTopic), "%s/raw/rx", m_baseTopic.c_str());
@@ -805,39 +852,6 @@ void MqttBridge::handleSceneCommand(std::string_view busStr, std::string_view pa
 
     if (doc["scene"].is<int>()) {
         m_daliRegistry.activateScene(busId, doc["scene"].as<uint8_t>());
-    }
-}
-
-void MqttBridge::handleRawDaliCommand(std::string_view payload) const {
-    JsonDocument doc;
-    if (deserializeJson(doc, payload.data(), payload.size()) != DeserializationError::Ok)
-        return;
-
-    if (doc["addr"].is<int>() && doc["cmd"].is<int>()) {
-        const uint32_t addr = doc["addr"].as<uint32_t>();
-        const uint32_t cmd = doc["cmd"].as<uint32_t>();
-        const uint8_t bits = doc["bits"].is<int>() ? doc["bits"].as<uint8_t>() : 16;
-        const uint32_t rawData = (addr << 8) | cmd;
-
-        if (!doc["tag"].isNull()) {
-            const auto result = m_daliBus.queryRaw(rawData, bits);
-            JsonDocument resp;
-            resp["tag"] = doc["tag"];
-            if (result) {
-                resp["status"] = "ok";
-                resp["response"] = *result;
-            } else {
-                resp["status"] = "no_reply";
-            }
-            char resPayload[128];
-            serializeJson(resp, resPayload, sizeof(resPayload));
-
-            char resTopic[128];
-            snprintf(resTopic, sizeof(resTopic), "%s/cmd/res", m_baseTopic.c_str());
-            m_mqtt.publish(resTopic, resPayload, 0, false);
-        } else {
-            m_daliBus.sendGearCommand(DaliAddressType::Short, addr, static_cast<OpCode>(cmd), doc["twice"].as<bool>());
-        }
     }
 }
 

@@ -170,7 +170,8 @@ Events from DALI-2 push buttons, occupancy sensors (Part 303), and light sensors
 
 ### Live Bus Monitor
 **Topic:** `{base}/raw/monitor`
-Published for every valid frame or collision observed on the DALI bus:
+
+Disabled by default. Enable via the WebUI or by publishing `{"raw_monitor_enabled": true}` to `{base}/config/set` (triggers a reboot). When enabled, a message is published for every frame (both external and bridge-transmitted), reply, or collision on the DALI bus:
 ```json
 {
   "type": "fwd16",
@@ -189,15 +190,17 @@ Published for every valid frame or collision observed on the DALI bus:
   "id": "tx_01",
   "data": "0B90",
   "bits": 16,
+  "dt": 8,
   "twice": false,
   "query": true
 }
 ```
-*   `data` (or `frame`): Hex string (e.g. `"0B90"` or `"0xC10000"`) or integer.
-*   `bits`: `16` or `24` (auto-detected if `data` > `0xFFFF`).
-*   `twice`: `true` to send the frame twice within 40 ms.
+*   `data` (or `frame`): Hex string (e.g. `"0B90"` or `"0xC10000"`), integer, or a JSON array of frames (e.g. `["C300", "A303", "0BC5"]`).
+*   `bits` *(optional)*: `16` or `24` (auto-detected from hex length or value if omitted).
+*   `dt` *(optional)*: Prepend `ENABLE_DEVICE_TYPE X` (e.g. `8` for DT8) atomically before the frame.
+*   `twice`: `true` to send the frame (or the last frame in an array) twice within 40 ms.
 *   `query`: `true` to wait for an 8-bit backward frame reply.
-*   `id`: Optional correlation ID. If provided, the result is published to **`{base}/raw/rx`**:
+*   `id`: Optional correlation ID. If `id` is provided or `query` is `true`, the result is published to **`{base}/raw/rx`**:
     ```json
     {
       "id": "tx_01",
@@ -206,20 +209,11 @@ Published for every valid frame or collision observed on the DALI bus:
       "value": 4
     }
     ```
-    (`status`: `"ok"`, `"timeout"`, or `"error"`).
-
-### Legacy Raw Command
-**Topic:** `{base}/cmd/send`
-**Payload:**
-```json
-{
-  "addr": 5,
-  "cmd": 144,
   "bits": 16,
   "twice": false,
   "tag": "req_1"
 }
-```
+
 **Response Topic:** `{base}/cmd/res` (if `tag` is provided): `{"tag": "req_1", "status": "ok", "response": 4}` or `{"tag": "req_1", "status": "no_reply"}`.
 
 ---

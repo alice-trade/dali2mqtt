@@ -37,6 +37,7 @@ interface ConfigData {
   buses?: DaliBusConfig[];
   hass_discovery_enabled?: boolean;
   hass_discovery_prefix?: string;
+  raw_monitor_enabled?: boolean;
 }
 
 interface OtaState {
@@ -68,6 +69,7 @@ const config = ref<ConfigData>({
   buses: [{ enabled: false, rx_pin: -1, tx_pin: -1 }],
   hass_discovery_enabled: false,
   hass_discovery_prefix: 'homeassistant',
+  raw_monitor_enabled: false,
 });
 
 const otaInfo = ref<OtaState>({
@@ -439,6 +441,12 @@ onUnmounted(() => {
             <label for="poll_sec" style="margin-top: 1.5rem;">Bus Sync Interval (Seconds) <span class="required">*</span></label>
             <input type="number" id="poll_sec" v-model="daliPollSeconds" min="0.5" step="0.1">
             <small>How often the bridge polls devices for sync status updates.</small>
+
+            <label for="raw_monitor" style="margin-top: 1.5rem;">
+              <input type="checkbox" id="raw_monitor" role="switch" v-model="config.raw_monitor_enabled" />
+              Raw DALI Bus Monitor
+            </label>
+            <small>Publish all raw bus frames (TX, RX, collisions) to <code>{{ config.mqtt_base_topic || 'dali_bridge' }}/raw/monitor</code>.</small>
           </section>
 
           <!-- System & Web UI -->

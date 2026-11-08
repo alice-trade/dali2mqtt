@@ -66,7 +66,6 @@ class MqttBridge {
     void handleGroupConfigGetCommand() const;
     void handleGroupRefreshCommand() const;
     void handleSceneCommand(std::string_view busStr, std::string_view payload) const;
-    void handleRawDaliCommand(std::string_view payload) const;
     void handleRawTxCommand(std::string_view payload) const;
     void handleSyncCommand(std::string_view payload) const;
     void handleConfigGetCommand() const;

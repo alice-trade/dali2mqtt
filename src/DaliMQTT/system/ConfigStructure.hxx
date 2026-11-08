@@ -43,6 +43,7 @@ struct ConfigStructure {
 
     bool hassDiscoveryEnabled{false};
     etl::string<32> hassDiscoveryPrefix{};
+    bool rawMonitorEnabled{false};
 
     bool configuredFlag{false};
 

@@ -70,6 +70,7 @@ void ConfigJson::serialize(const ConfigStructure& cfg, JsonDocument& doc, const 
     doc["hass_discovery_prefix"] = cfg.hassDiscoveryPrefix.c_str();
     doc["syslog_server"] = cfg.syslogServer.c_str();
     doc["syslog_enabled"] = cfg.syslogEnabled;
+    doc["raw_monitor_enabled"] = cfg.rawMonitorEnabled;
 
     JsonArray busesArr = doc["buses"].to<JsonArray>();
     for (const auto& b : cfg.buses) {
@@ -181,6 +182,13 @@ ConfigApplyResult ConfigJson::apply(const JsonDocument& doc, ConfigStructure& ta
         if (target.hassDiscoveryEnabled != newHa) {
             target.hassDiscoveryEnabled = newHa;
             res.hassDiscoveryToggled = true;
+        }
+    }
+    if (doc["raw_monitor_enabled"].is<bool>()) {
+        const bool newRawMon = doc["raw_monitor_enabled"].as<bool>();
+        if (target.rawMonitorEnabled != newRawMon) {
+            target.rawMonitorEnabled = newRawMon;
+            res.requiresReboot = true;
         }
     }
 

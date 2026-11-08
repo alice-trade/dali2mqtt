@@ -15,7 +15,7 @@ hero:
 
 features:
   - title: Fully Featured DALI Engine
-    details: Supports addressing, groups, scenes, DT8 (Color Temp & RGB) and Input Devices (Motion/Switches).
+    details: Supports addressing, groups, scenes, DT8 (Color Temp & RGB) and Input Devices.
     icon: 💡
   - title: Home Assistant Discovery
     details: Devices automatically appears in Home Assistant using MQTT Discovery. Bidirectional sync.

@@ -120,8 +120,12 @@ void DaliBusEngine::busWorkerTaskRunner(void* arg) {
 
         if (xQueueReceive(m_phyEventQueue, &frame, waitTicks) == pdTRUE && frame.type != DaliFrameType::Wakeup) {
 
-            if (m_rawSnifferCb && (frame.isValid() || frame.type == DaliFrameType::Collision)) {
-                m_rawSnifferCb(frame, m_busId, m_rawSnifferCtx);
+            if (m_rawSnifferCb) {
+                DaliRawFrame monFrame = frame;
+                if (monFrame.type == DaliFrameType::TxEchoSuccess) {
+                    monFrame.type = (monFrame.bits == 24) ? DaliFrameType::Forward24 : DaliFrameType::Forward16;
+                }
+                m_rawSnifferCb(monFrame, m_busId, m_rawSnifferCtx);
             }
 
             switch (state) {
@@ -159,9 +163,8 @@ void DaliBusEngine::busWorkerTaskRunner(void* arg) {
             case EngineState::AwaitingReply:
                 if (frame.isBackward()) {
                     finish(ESP_OK, static_cast<uint8_t>(frame.data & 0xFF));
-                } else if (activeTx.acceptAnyReplyAsYes &&
-                           (frame.type == DaliFrameType::Collision || frame.type == DaliFrameType::NoiseCorrupted)) {
-                    finish(ESP_OK, 0xFF);
+                } else if (frame.type == DaliFrameType::Collision || frame.type == DaliFrameType::NoiseCorrupted) {
+                    finish(activeTx.acceptAnyReplyAsYes ? ESP_OK : ESP_ERR_INVALID_CRC, 0xFF);
                 }
                 break;
 
@@ -178,7 +181,7 @@ void DaliBusEngine::busWorkerTaskRunner(void* arg) {
             constexpr int64_t MAX_TX_TIMEOUT_US = 70'000;
             if (nowUs - stateEnterTimeUs >= MAX_TX_TIMEOUT_US) {
                 ESP_LOGE(TAG, "TX timeout: frame was not transmitted (no echo on bus)");
-                finish(ESP_ERR_TIMEOUT, 0);
+                finish(ESP_FAIL, 0);
             }
             break;
         }
@@ -220,6 +223,8 @@ void DaliBusEngine::busWorkerTaskRunner(void* arg) {
 esp_err_t DaliBusEngine::executeTransaction(const TransactionRequest& request, uint8_t* outResponse) const {
     if (!isInitialized())
         return ESP_ERR_INVALID_STATE;
+    if (request.bits != 16 && request.bits != 24)
+        return ESP_ERR_INVALID_ARG;
 
     if (xSemaphoreTakeRecursive(m_busMutex, pdMS_TO_TICKS(1000)) != pdTRUE) {
         return ESP_ERR_TIMEOUT;
@@ -257,7 +262,7 @@ esp_err_t DaliBusEngine::executeTransaction(const TransactionRequest& request, u
         if (xQueueReceive(m_respQueue, &resp, remaining) == pdTRUE) {
             if (resp.token == currentToken) {
                 finalErr = resp.err;
-                if (resp.err == ESP_OK && outResponse) {
+                if ((resp.err == ESP_OK || resp.err == ESP_ERR_INVALID_CRC) && outResponse) {
                     *outResponse = resp.response;
                 }
                 break;
@@ -281,7 +286,7 @@ RawTransactionResult DaliBusEngine::sendRawFrame(const uint32_t rawData, const u
 
     const esp_err_t err = executeTransaction(req, isQuery ? &response : nullptr);
     RawTransactionResult res{.err = err};
-    if (err == ESP_OK && isQuery) {
+    if ((err == ESP_OK || err == ESP_ERR_INVALID_CRC) && isQuery) {
         res.response = response;
     }
     return res;

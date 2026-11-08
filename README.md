@@ -1,6 +1,6 @@
 # DALI-to-MQTT Bridge for ESP
 
-A bridge between the DALI  bus and the MQTT for ESP32 platform. This project allows you to integrate DALI lighting systems into smart home ecosystems such as Home Assistant, Node-RED, and others.
+A bridge between the DALI bus and MQTT for the ESP32 platform. This project allows you to integrate DALI lighting systems into smart home ecosystems such as Home Assistant, Node-RED, and others.
 
 ## Architecture
 
@@ -20,7 +20,7 @@ graph LR
 
 ## Capabilities
 
-*   **DALI Control**: Send brightness commands (DACP), ON/OFF, DT8 commands and Scene recall commands to individual devices (short address) and groups (group address).
+*   **DALI Control**: Send brightness commands (DAPC), ON/OFF, DT8 color commands (CCT & RGB/RGBWAF), and Scene recall commands to individual devices (short/long address) and groups.
 *   **Two-Way Communication**: Poll luminaire status (brightness level, lamp status) and publish this data to MQTT.
 *   **Passive Monitoring**: The bridge constantly "listens" to the DALI bus. If a command is sent from another controller (e.g., a wall-mounted DALI controller), the bridge detects this change and sends the updated state to MQTT, ensuring full synchronization.
 *   **DALI Bus Management**:
@@ -126,7 +126,7 @@ Once the device connects to your network, you can configure devices on the DALI 
 1.  **Bus Tab**:
     *   **Scan Bus**: Scans all 64 short addresses for already addressed luminaires and 24-bit input devices without altering addresses.
     *   **Commission Luminaires**: Runs the DALI random address binary search to assign free short addresses (0–63) to new unaddressed control gear.
-    *   **Commission Sensors (24-bit)**: Commissions DALI-2 24-bit input devices (buttons, PIR/occupancy, lux sensors).
+    *   **Commission Sensors**: Commissions DALI-2 input devices (buttons, PIR/occupancy, lux sensors).
     *   **Custom Names**: Assign friendly names to discovered devices (automatically used in Home Assistant Discovery).
 2.  **Devices Tab**:
     *   View online/offline/fault status, GTIN, DT6/DT8 capabilities, and min/max/failure levels.
@@ -153,24 +153,34 @@ Supported command topics (`{base_topic}` defaults to `dali_bridge`):
 ```json
 {
   "state": "ON",
-  "brightness": 254
+  "brightness": 254,
+  "color_temp": 250,
+  "color": { "r": 254, "g": 128, "b": 0, "w": 200 }
 }
 ```
 
 *   `state`: `"ON"` or `"OFF"`.
-*   `brightness`: `0`-`254`.
+*   `brightness`: `0`–`254`.
+*   `color_temp` *(optional, DT8)*: Color temperature in mireds (`153`–`500`).
+*   `color` *(optional, DT8)*: RGB (`r`, `g`, `b`) and optional `w`, `a`, `f` channels (`0`–`254`).
 
 ### Get State (State Topic)
 
-The bridge periodically polls devices and publishes their state to:
-`{base_topic}/light/{long_address}/state`
+The bridge polls devices and publishes state updates to:
+*   `{base_topic}/light/{long_address}/state` — individual luminaire state.
+*   `{base_topic}/light/{long_address}/attributes` — static metadata (`short_address`, `bus`, `device_type`, `gtin`, min/max/power-on/failure levels).
+*   `{base_topic}/light/bus/{bus_id}/group/{group_id}/state` — group state.
 
 **Payload Example (JSON):**
 
 ```json
 {
   "state": "ON",
-  "brightness": 128
+  "brightness": 128,
+  "status_byte": 4,
+  "available": true,
+  "lamp_failure": false,
+  "gear_failure": false
 }
 ```
 
@@ -212,11 +222,35 @@ Add or remove a device from a group:
 
 The updated group mask is published to `{base_topic}/light/{long_address}/groups`.
 
+### Control Device Events
+
+24-bit event frames from DALI-2 control devices are published to:
+*   `{base_topic}/event/long/{long_address}` (if mapped in registry)
+*   `{base_topic}/event/short/{short_address}`
+
+**Payload Example (JSON):**
+
+```json
+{
+  "type": "event",
+  "bus": 0,
+  "address": 10,
+  "instance": 1,
+  "instance_type": 4,
+  "event_code": 81,
+  "illuminance_lux": 100.0
+}
+```
+*For occupancy sensors (`instance_type: 3`), a boolean `"occupied"` field is included; for light sensors (`instance_type: 4`), `"illuminance_lux"` is calculated automatically.*
+
 ### Availability & Diagnostics
 
 *   `{base}/status` — Bridge availability (`online` / `offline` LWT).
 *   `{base}/system/fault` — Bus physical health (`{"bus_fault":"none"}` or `{"bus_fault":"short_circuit_or_no_power"}`).
 *   `{base}/ip_addr`, `{base}/version`, `{base}/build_time` — Bridge metadata.
+*   `{base}/config/get`, `{base}/config/set` — Read or update bridge configuration via JSON.
+*   `{base}/config/bus/scan`, `{base}/config/bus/initialize`, `{base}/config/input_device/initialize` — Trigger non-destructive scan or commissioning (status reported on `{base}/config/bus/sync_status`).
+*   `{base}/update/check`, `{base}/update/install` — OTA firmware update control (status on `{base}/update/state`).
 
 ## Development and Testing
 
@@ -244,7 +278,7 @@ cmake --build build --target pytest-integration
 ./build.sh cppcheck -t esp32c6  # Runs cppcheck
 ```
 
-  ## Project Structure
+## Project Structure
 
 ```
 .
@@ -254,7 +288,7 @@ cmake --build build --target pytest-integration
 ├── scripts/              # CMake scripts
 ├── support/              # ESP-IDF configuration for ESP chip targets
 ├── src/DaliMQTT/         # Firmware source code
-│   ├── dali/             # RMT based transciever
+│   ├── dali/             # RMT based transceiver
 │   ├── mqtt/             # MQTT client, bridge router, and Home Assistant Discovery
 │   ├── network/          # Network abstraction (Wi-Fi & Ethernet backends)
 │   ├── system/           # Firmware coordination classes

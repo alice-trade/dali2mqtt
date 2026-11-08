@@ -65,6 +65,7 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
       "hass_discovery_prefix": "homeassistant",
       "syslog_server": "",
       "syslog_enabled": false,
+      "raw_monitor_enabled": false,
       "buses": [
         {
           "enabled": true,
@@ -77,8 +78,8 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
 
 ### Set Configuration
 *   **POST** `/api/config`
-*   **Payload:** JSON object with any subset of configuration fields (`wifi_ssid`, `wifi_password`, `mqtt_uri`, `mqtt_user`, `mqtt_pass`, `mqtt_base_topic`, `mqtt_ca_cert`, `client_id`, `http_domain`, `http_user`, `http_pass`, `dali_poll_interval_ms`, `telemetry_interval_sec`, `ota_check_interval_days`, `ota_url`, `hass_discovery_enabled`, `hass_discovery_prefix`, `syslog_enabled`, `syslog_server`, `buses`).
-*   **Note:** Modifying network credentials, MQTT connection parameters, Client ID, OTA check interval, or DALI RX/TX GPIO pins automatically triggers a device reboot. Updating polling intervals or WebUI credentials applies immediately without rebooting.
+*   **Payload:** JSON object with any subset of configuration fields (`wifi_ssid`, `wifi_password`, `mqtt_uri`, `mqtt_user`, `mqtt_pass`, `mqtt_base_topic`, `mqtt_ca_cert`, `client_id`, `http_domain`, `http_user`, `http_pass`, `dali_poll_interval_ms`, `telemetry_interval_sec`, `ota_check_interval_days`, `ota_url`, `hass_discovery_enabled`, `hass_discovery_prefix`, `syslog_enabled`, `syslog_server`, `raw_monitor_enabled`, `buses`).
+*   **Note:** Modifying network credentials, MQTT connection parameters, Client ID, OTA check interval, raw monitor mode, or DALI RX/TX GPIO pins automatically triggers a device reboot. Updating polling intervals or WebUI credentials applies immediately without rebooting.
 
 ---
 
@@ -143,13 +144,13 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
 *   **POST** `/api/dali/scan`
 *   **Response:** `202 Accepted` (or `409 Conflict` if another bus operation is running). Starts a non-destructive background scan of all 64 short addresses for both 16-bit luminaires and 24-bit input devices, followed by a group assignment refresh.
 
-### Commission Luminaires (16-bit Control Gear)
+### Commission Luminaires (Control Gear)
 *   **POST** `/api/dali/initialize`
 *   **Response:** `202 Accepted` (or `409 Conflict`). Starts the DALI random address binary search commissioning sequence for unaddressed luminaires.
 
-### Commission Input Devices (24-bit Sensors / Switches)
+### Commission Input Devices
 *   **POST** `/api/dali/initialize-cd`
-*   **Response:** `202 Accepted` (or `409 Conflict`). Starts the DALI-2 24-bit commissioning sequence for unaddressed input devices.
+*   **Response:** `202 Accepted` (or `409 Conflict`). Starts the DALI-2 24-bit commissioning sequence for unaddressed control devices.
 
 ### Device Custom Names
 *   **GET** `/api/dali/names`
