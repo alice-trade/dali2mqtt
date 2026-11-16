@@ -172,6 +172,15 @@ inline bool DaliBusEngine::readMemoryBlock(const uint8_t shortAddr, const uint8_
     return BusHealth::Ok;
 }
 
+[[nodiscard]] inline uint8_t DaliBusEngine::getBusId() const noexcept {
+    return m_busId;
+}
+
+[[nodiscard]] inline bool DaliBusEngine::isInitialized() const noexcept {
+    return m_running.load(std::memory_order_relaxed);
+}
+
+
 } // namespace daliMQTT
 
 #endif // DALIMQTT_DALIBUSENGINE_ICC

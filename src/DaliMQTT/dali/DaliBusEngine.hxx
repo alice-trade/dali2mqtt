@@ -66,8 +66,8 @@ class DaliBusEngine {
     uint32_t findAddressBinarySearch(bool is24BitInputDevice) const;
 
     [[nodiscard]] inline BusHealth checkHealth() const noexcept;
-    [[nodiscard]] inline uint8_t getBusId() const noexcept { return m_busId; }
-    [[nodiscard]] inline bool isInitialized() const noexcept { return m_running.load(std::memory_order_relaxed); }
+    [[nodiscard]] inline uint8_t getBusId() const noexcept;
+    [[nodiscard]] inline bool isInitialized() const noexcept;
     inline void setSnifferCallback(BusSnifferCallback cb, void* ctx) noexcept;
     inline void setRawSnifferCallback(BusSnifferCallback cb, void* ctx) noexcept;
 

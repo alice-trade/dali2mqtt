@@ -18,6 +18,7 @@
 #include <atomic>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <optional>
 
 namespace daliMQTT {
 
@@ -58,12 +59,14 @@ class AppCoordinator {
 
     static void factoryResetTaskRunner(void* arg);
     static void onFactoryResetRequestedEntry(void* ctx);
+    static void onMqttDisconnectedEntry(void* ctx);
     static void onMinuteTelemetry(void* ctx);
     static void onBusHealthCheck(void* ctx);
     static void onOtaCheck(void* ctx);
 
     Dependencies m_deps;
     std::atomic<AppState> m_state{AppState::Uninitialized};
+    std::optional<BusHealth> m_lastPublishedHealth{std::nullopt};
     int64_t m_lastTickSec{0};
 };
 

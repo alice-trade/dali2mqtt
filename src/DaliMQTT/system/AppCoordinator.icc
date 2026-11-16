@@ -18,6 +18,9 @@ inline void AppCoordinator::handleSystemEvent(const SystemEventType event) {
     case SystemEventType::NetworkDisconnected:
         handleNetworkDisconnected();
         break;
+    case SystemEventType::MqttDisconnected:
+        m_lastPublishedHealth.reset();
+        break;
     case SystemEventType::FactoryResetRequested:
         factoryReset();
         break;

@@ -683,7 +683,7 @@ esp_err_t DaliDeviceRegistry::setGroupPower(const uint8_t busId, const uint8_t g
         }
         return err;
     }
-    uint8_t restoreLevel = 254;
+    uint8_t restoreLevel;
     {
         std::lock_guard<std::mutex> lock(m_registryMutex);
         restoreLevel = m_groupStates[busId][groupId].lastLevel;

@@ -19,6 +19,7 @@ void AppCoordinator::start() {
 
     m_deps.controls.init(GPIO_NUM_0);
     m_deps.controls.setResetCallback(&onFactoryResetRequestedEntry, this);
+    m_deps.mqttClient.setDisconnectedCallback(&onMqttDisconnectedEntry, this);
 
     m_deps.config.init();
     m_deps.config.load();
@@ -67,6 +68,7 @@ void AppCoordinator::handleNetworkConnected() {
 
     if (cfg->isMqttConfigured()) {
         ESP_LOGI(TAG, "Connecting to MQTT broker: %s", cfg->mqttUri.c_str());
+        m_lastPublishedHealth.reset();
         m_deps.mqttClient.init(*cfg);
         m_deps.mqttBridge.start();
         m_deps.mqttClient.connect();
@@ -81,6 +83,7 @@ void AppCoordinator::handleNetworkConnected() {
 void AppCoordinator::handleNetworkDisconnected() {
     ESP_LOGW(TAG, "[%s] Connection lost. Suspending MQTT and Syslog.", NetworkPlatform::getInterfaceName());
     m_state.store(AppState::ConnectingNetwork);
+    m_lastPublishedHealth.reset();
     m_deps.mqttClient.disconnect();
     m_deps.syslog.stop();
 }
@@ -100,6 +103,14 @@ void AppCoordinator::onFactoryResetRequestedEntry(void* ctx) {
     const auto* self = static_cast<AppCoordinator*>(ctx);
     if (self && self->m_deps.systemQueue) {
         constexpr auto ev = SystemEventType::FactoryResetRequested;
+        xQueueSend(self->m_deps.systemQueue, &ev, 0);
+    }
+}
+
+void AppCoordinator::onMqttDisconnectedEntry(void* ctx) {
+    const auto* self = static_cast<AppCoordinator*>(ctx);
+    if (self && self->m_deps.systemQueue) {
+        constexpr auto ev = SystemEventType::MqttDisconnected;
         xQueueSend(self->m_deps.systemQueue, &ev, 0);
     }
 }
@@ -130,16 +141,16 @@ void AppCoordinator::onBusHealthCheck(void* ctx) {
     }
 
     const auto health = self->m_deps.dali.checkHealth();
-    static auto lastHealth = BusHealth::Ok;
 
-    if (health != lastHealth) {
-        lastHealth = health;
+    if (self->m_lastPublishedHealth != health) {
         const auto cfg = self->m_deps.config.get();
         char topic[128];
         snprintf(topic, sizeof(topic), "%s/system/fault", cfg->mqttBaseTopic.c_str());
         const char* payload = (health == BusHealth::ShortCircuit) ? R"({"bus_fault":"short_circuit_or_no_power"})"
                                                                   : R"({"bus_fault":"none"})";
-        self->m_deps.mqttClient.publish(topic, payload, 1, true);
+        if (self->m_deps.mqttClient.publish(topic, payload, 1, true) == ESP_OK) {
+            self->m_lastPublishedHealth = health;
+        }
     }
 }
 
