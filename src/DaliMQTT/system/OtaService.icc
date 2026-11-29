@@ -10,6 +10,10 @@ inline bool OtaService::isUpdating() const noexcept {
     return m_isUpdating.load(std::memory_order_relaxed);
 }
 
+inline bool OtaService::isCheckingVersion() const noexcept {
+    return m_isCheckingVersion.load(std::memory_order_relaxed);
+}
+
 inline OtaStatus OtaService::getStatus() const noexcept {
     return m_status.load(std::memory_order_relaxed);
 }

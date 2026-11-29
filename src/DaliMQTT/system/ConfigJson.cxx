@@ -117,21 +117,14 @@ ConfigApplyResult ConfigJson::apply(const JsonDocument& doc, ConfigStructure& ta
         if (cert[0] != '\0') {
             if (!assignStringSafe(target.mqttCaCert, cert, "mqtt_ca_cert", res))
                 return res;
-        } else {
+        } else if (!target.mqttCaCert.empty()) {
             target.mqttCaCert.clear();
+            res.requiresReboot = true;
         }
     }
 
-    if (const char* domain = getString("http_domain")) {
-        const size_t len = strlen(domain);
-        if (len <= target.httpDomain.max_size()) {
-            target.httpDomain = domain;
-        } else {
-            res.success = false;
-            res.errorMessage = "http_domain too long";
-            return res;
-        }
-    }
+    if (!assignStringSafe(target.httpDomain, getString("http_domain"), "http_domain", res))
+        return res;
     if (!assignStringSafe(target.httpUser, getString("http_user"), "http_user", res, false))
         return res;
 
@@ -145,18 +138,21 @@ ConfigApplyResult ConfigJson::apply(const JsonDocument& doc, ConfigStructure& ta
     if (!assignStringSafe(target.otaBaseUrl, getString("ota_url"), "ota_url", res, false))
         return res;
 
-    if (!assignStringSafe(target.syslogServer, getString("syslog_server"), "syslog_server", res, false))
+    if (!assignStringSafe(target.syslogServer, getString("syslog_server"), "syslog_server", res))
         return res;
 
-    if (!assignStringSafe(target.hassDiscoveryPrefix, getString("hass_discovery_prefix"), "hass_discovery_prefix", res,
-                          false))
+    if (!assignStringSafe(target.hassDiscoveryPrefix, getString("hass_discovery_prefix"), "hass_discovery_prefix", res))
         return res;
 
     if (doc["dali_poll_interval_ms"].is<uint32_t>()) {
         target.daliPollIntervalMs = doc["dali_poll_interval_ms"].as<uint32_t>();
     }
     if (doc["telemetry_interval_sec"].is<uint32_t>()) {
-        target.telemetryIntervalSec = doc["telemetry_interval_sec"].as<uint32_t>();
+        const uint32_t newTelem = doc["telemetry_interval_sec"].as<uint32_t>();
+        if (target.telemetryIntervalSec != newTelem) {
+            target.telemetryIntervalSec = newTelem;
+            res.requiresReboot = true;
+        }
     }
     if (doc["ota_check_interval_days"].is<int>()) {
         const uint8_t newDays = static_cast<uint8_t>(std::clamp(doc["ota_check_interval_days"].as<int>(), 0, 90));
@@ -165,17 +161,12 @@ ConfigApplyResult ConfigJson::apply(const JsonDocument& doc, ConfigStructure& ta
             res.requiresReboot = true;
         }
     }
-    if (const char* ota = getString("ota_url")) {
-        target.otaBaseUrl = ota;
-    }
-    if (const char* sysSrv = getString("syslog_server")) {
-        target.syslogServer = sysSrv;
-    }
     if (doc["syslog_enabled"].is<bool>()) {
-        target.syslogEnabled = doc["syslog_enabled"].as<bool>();
-    }
-    if (const char* haPre = getString("hass_discovery_prefix")) {
-        target.hassDiscoveryPrefix = haPre;
+        const bool newSyslog = doc["syslog_enabled"].as<bool>();
+        if (target.syslogEnabled != newSyslog) {
+            target.syslogEnabled = newSyslog;
+            res.requiresReboot = true;
+        }
     }
     if (doc["hass_discovery_enabled"].is<bool>()) {
         const bool newHa = doc["hass_discovery_enabled"].as<bool>();
@@ -206,7 +197,11 @@ ConfigApplyResult ConfigJson::apply(const JsonDocument& doc, ConfigStructure& ta
                 res.requiresReboot = true;
             }
             if (bObj["enabled"].is<bool>()) {
-                target.buses[idx].enabled = bObj["enabled"].as<bool>();
+                const bool newEnabled = bObj["enabled"].as<bool>();
+                if (target.buses[idx].enabled != newEnabled) {
+                    target.buses[idx].enabled = newEnabled;
+                    res.requiresReboot = true;
+                }
             }
             idx++;
         }

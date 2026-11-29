@@ -220,7 +220,7 @@ void HomeAssistantDiscovery::publishSceneSelector(const uint8_t busId, const Con
 
     doc["device"]["identifiers"].add(config.clientId.c_str());
 
-    char payloadBuf[384];
+    char payloadBuf[640];
     serializeJson(doc, payloadBuf, sizeof(payloadBuf));
     m_mqtt.publish(discTopic, payloadBuf, 1, true);
 }

@@ -779,6 +779,11 @@ esp_err_t DaliDeviceRegistry::saveSceneLevels(const uint8_t, const uint8_t scene
             err = m_bus.sendGearCommand(DaliAddressType::Short, sa, storeOp, true);
             if (err != ESP_OK)
                 return err;
+        } else if (getLongAddress(DaliInternalAddr(m_bus.getBusId(), sa), false).has_value()) {
+            const auto removeOp = static_cast<OpCode>(0x50 + sceneId);
+            const esp_err_t err = m_bus.sendGearCommand(DaliAddressType::Short, sa, removeOp, true);
+            if (err != ESP_OK)
+                return err;
         }
         vTaskDelay(pdMS_TO_TICKS(CONFIG_DALI2MQTT_DALI_POLL_DELAY_MS));
     }
@@ -940,12 +945,9 @@ void DaliDeviceRegistry::pollSingleDevice(const DaliInternalAddr addr) {
     const auto levelOpt = m_bus.queryGear(DaliAddressType::Short, addr.shortAddr(), OpCode::QueryActualLevel);
     const bool isOnline = levelOpt.has_value();
 
-    uint8_t currentStatus = 0;
+    std::optional<uint8_t> statusOpt;
     if (isOnline) {
-        const auto statusOpt = m_bus.queryGear(DaliAddressType::Short, addr.shortAddr(), OpCode::QueryStatus);
-        if (statusOpt.has_value()) {
-            currentStatus = *statusOpt;
-        }
+        statusOpt = m_bus.queryGear(DaliAddressType::Short, addr.shortAddr(), OpCode::QueryStatus);
     }
 
     ControlGear copyGear;
@@ -962,10 +964,12 @@ void DaliDeviceRegistry::pollSingleDevice(const DaliInternalAddr addr) {
                 if (auto* gear = etl::get_if<ControlGear>(&dev)) {
                     if (isOnline) {
                         const bool levelChanged = (gear->currentLevel != *levelOpt);
-                        const bool statusChanged = (gear->statusByte != currentStatus);
+                        const bool statusChanged = statusOpt.has_value() && (gear->statusByte != *statusOpt);
 
                         gear->currentLevel = *levelOpt;
-                        gear->statusByte = currentStatus;
+                        if (statusOpt.has_value()) {
+                            gear->statusByte = *statusOpt;
+                        }
                         if (*levelOpt > 0)
                             gear->lastLevel = *levelOpt;
 
@@ -1263,7 +1267,7 @@ void DaliDeviceRegistry::commission24BitDevices() {
         return;
     }
     m_bus.sendDeviceSpecial(0x00, 0x00, false);
-    m_bus.sendDeviceSpecial(0x01, 0x00, true);
+    m_bus.sendDeviceSpecial(0x01, 0x7F, true);
     m_bus.sendGearSpecial(SpecialOpCode::Terminate, 0, false);
     vTaskDelay(pdMS_TO_TICKS(50));
     m_bus.sendDeviceSpecial(0x02, 0x00, true);
@@ -1320,6 +1324,7 @@ void DaliDeviceRegistry::commission24BitDevices() {
     }
 
     m_bus.sendDeviceSpecial(0x00, 0x00, false);
+    vTaskDelay(pdMS_TO_TICKS(200));
     ESP_LOGI(TAG, "Input Device Commissioning complete. Newly assigned: %u", newlyAssignedCount);
 
     scanBus();
@@ -1527,10 +1532,6 @@ StaticMetadata DaliDeviceRegistry::queryDeviceMetadataFromBus(const uint8_t sa) 
         if (m_bus.sendGearSpecial(SpecialOpCode::EnableDeviceTypeX, 8) == ESP_OK) {
             auto colourTypeOpt =
                 m_bus.queryGear(DaliAddressType::Short, sa, static_cast<OpCode>(DT8OpCode::QueryColourType));
-
-            if (!colourTypeOpt.has_value()) {
-                colourTypeOpt = m_bus.readMemoryLocation(sa, 205, 0x09);
-            }
 
             if (colourTypeOpt.has_value()) {
                 const uint8_t val = *colourTypeOpt;

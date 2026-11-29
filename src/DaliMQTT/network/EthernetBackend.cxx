@@ -113,7 +113,7 @@ esp_err_t EthernetBackend::setupInternalRMII() {
     eth_esp32_emac_config_t emac_config = ETH_ESP32_EMAC_DEFAULT_CONFIG();
 
     esp_eth_mac_t* mac = esp_eth_mac_new_esp32(&emac_config, &mac_config);
-    esp_eth_phy_t* phy = esp_eth_phy_new_lan87xx(&phy_config); // для LAN8720
+    esp_eth_phy_t* phy = esp_eth_phy_new_lan87xx(&phy_config);
 
     esp_eth_config_t eth_config = ETH_DEFAULT_CONFIG(mac, phy);
     ESP_RETURN_ON_ERROR(esp_eth_driver_install(&eth_config, &m_ethHandle), TAG, "Install driver failed");

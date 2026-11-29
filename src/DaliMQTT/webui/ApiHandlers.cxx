@@ -99,7 +99,7 @@ static esp_err_t sendUnauthorized(httpd_req_t* req, const char* msg = "Auth requ
 }
 
 static esp_err_t checkAuth(httpd_req_t* req, const ApiContext* ctx) {
-    char authHdr[128];
+    char authHdr[160];
     if (httpd_req_get_hdr_value_str(req, "Authorization", authHdr, sizeof(authHdr)) != ESP_OK) {
         return sendUnauthorized(req);
     }
@@ -244,6 +244,7 @@ esp_err_t ApiHandlers::getInfo(httpd_req_t* req) {
     otaObj["update_available"] = ota.updateAvailable;
     otaObj["release_url"] = ota.releaseUrl.c_str();
     otaObj["is_updating"] = ctx->ota.isUpdating();
+    otaObj["is_checking"] = ctx->ota.isCheckingVersion();
 
     const size_t neededSize = measureJson(doc) + 1;
     auto* buf = static_cast<char*>(ctx->arena.allocate(neededSize));

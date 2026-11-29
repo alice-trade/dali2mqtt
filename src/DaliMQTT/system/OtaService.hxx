@@ -42,6 +42,7 @@ class OtaService {
 
     esp_err_t startUpdate(const char* url);
     [[nodiscard]] inline bool isUpdating() const noexcept;
+    [[nodiscard]] inline bool isCheckingVersion() const noexcept;
     [[nodiscard]] inline OtaStatus getStatus() const noexcept;
 
     inline void setProgressCallback(OtaProgressCallback cb, void* ctx) noexcept;

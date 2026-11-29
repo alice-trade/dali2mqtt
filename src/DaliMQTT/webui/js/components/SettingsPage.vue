@@ -46,6 +46,7 @@ interface OtaState {
   update_available: boolean;
   release_url: string;
   is_updating: boolean;
+  is_checking?: boolean;
 }
 
 const props = defineProps<{
@@ -78,6 +79,7 @@ const otaInfo = ref<OtaState>({
   update_available: false,
   release_url: '',
   is_updating: false,
+  is_checking: false,
 });
 
 const daliPollSeconds = ref(200.0);
@@ -89,7 +91,8 @@ const otaChecking = ref(false);
 const otaUpdating = ref(false);
 const otaStatusText = ref('');
 const customOtaUrl = ref('');
-let otaProgressTimer: any = null;
+let otaProgressTimer: ReturnType<typeof setInterval> | undefined;
+let otaCheckTimer: ReturnType<typeof setInterval> | undefined;
 
 const tabs = [
   { id: 'wifi', label: 'WiFi', icon: '📡' },
@@ -137,27 +140,40 @@ const toggleAutoOta = (enabled: boolean) => {
 };
 
 const handleCheckOta = async () => {
+  if (otaCheckTimer !== undefined) {
+    clearInterval(otaCheckTimer);
+    otaCheckTimer = undefined;
+  }
   otaChecking.value = true;
   otaStatusText.value = 'Checking for updates...';
   try {
     await api.checkOta();
     let checks = 0;
-    const pollInterval = setInterval(async () => {
+    otaCheckTimer = setInterval(async () => {
       checks++;
       try {
         const infoRes = await api.getInfo();
         if (infoRes.data.ota) {
           otaInfo.value = infoRes.data.ota;
         }
-        if (!otaInfo.value.is_updating || checks >= 4) {
-          clearInterval(pollInterval);
+        const stillChecking = Boolean(otaInfo.value.is_checking);
+        if (!stillChecking || checks >= 10) {
+          if (otaCheckTimer !== undefined) {
+            clearInterval(otaCheckTimer);
+            otaCheckTimer = undefined;
+          }
           otaChecking.value = false;
-          otaStatusText.value = otaInfo.value.update_available
+          otaStatusText.value = stillChecking
+            ? 'Update check timed out. Please try again.'
+            : otaInfo.value.update_available
               ? `Update available: ${otaInfo.value.latest_version}`
               : 'Firmware is up to date.';
         }
       } catch {
-        clearInterval(pollInterval);
+        if (otaCheckTimer !== undefined) {
+          clearInterval(otaCheckTimer);
+          otaCheckTimer = undefined;
+        }
         otaChecking.value = false;
       }
     }, 1500);
@@ -202,6 +218,7 @@ const startOtaPolling = () => {
         otaStatusText.value = 'Writing firmware & WebUI filesystem to flash...';
       } else {
         clearInterval(otaProgressTimer);
+        otaProgressTimer = undefined;
         otaStatusText.value = 'Update finalized successfully! Device is rebooting...';
         waitForDeviceReboot();
       }
@@ -313,6 +330,7 @@ const saveConfig = async () => {
 onMounted(loadConfig);
 onUnmounted(() => {
   if (otaProgressTimer) clearInterval(otaProgressTimer);
+  if (otaCheckTimer) clearInterval(otaCheckTimer);
 });
 </script>
 

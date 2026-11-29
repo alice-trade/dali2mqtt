@@ -325,7 +325,10 @@ void OtaService::performVersionCheck(const char* url, const bool autoInstall, co
 
     const int64_t contentLen = esp_http_client_fetch_headers(client);
     const int statusCode = esp_http_client_get_status_code(client);
-    if (statusCode != 200 || contentLen == 0) {
+    const bool isChunked = esp_http_client_is_chunked_response(client);
+    if (contentLen < 0 || statusCode != 200 || (contentLen == 0 && !isChunked)) {
+        ESP_LOGW(TAG, "Version check HTTP failed (status=%d, content_len=%lld, chunked=%d)", statusCode,
+                 static_cast<long long>(contentLen), isChunked ? 1 : 0);
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
         m_status.store(OtaStatus::Idle);

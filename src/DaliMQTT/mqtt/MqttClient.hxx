@@ -7,6 +7,7 @@
 #include "system/ConfigStructure.hxx"
 #include <atomic>
 #include <esp_err.h>
+#include <memory>
 #include <mqtt_client.h>
 #include <mutex>
 #include <string_view>
@@ -46,6 +47,7 @@ class MqttClient {
     static void mqttEventHandler(void* handlerArgs, esp_event_base_t base, int32_t eventId, void* eventData);
 
     mutable std::mutex m_mutex{};
+    std::unique_ptr<char[]> m_caCert{};
     std::atomic<esp_mqtt_client_handle_t> m_clientHandle{nullptr};
     std::atomic<MqttStatus> m_status{MqttStatus::Disconnected};
 

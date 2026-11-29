@@ -691,6 +691,10 @@ void MqttBridge::handleLightCommand(std::string_view targetPath, std::string_vie
     }
 
     auto applyToDevice = [&](const DaliLongAddress_t la) {
+        if (powerState.has_value() && !*powerState) {
+            m_daliRegistry.setPower(la, false);
+            return;
+        }
         if (colorTemp.has_value()) {
             m_daliRegistry.setColorTemp(la, *colorTemp);
         }
@@ -700,19 +704,19 @@ void MqttBridge::handleLightCommand(std::string_view targetPath, std::string_vie
         if (brightness.has_value()) {
             m_daliRegistry.setBrightness(la, *brightness);
         } else if (powerState.has_value()) {
-            m_daliRegistry.setPower(la, *powerState);
+            m_daliRegistry.setPower(la, true);
         }
     };
 
     if (targetPath == "broadcast") {
-        if (brightness.has_value()) {
+        if (powerState.has_value() && !*powerState) {
+            m_daliBus.sendGearCommand(DaliAddressType::Broadcast, 0, OpCode::Off);
+            m_daliRegistry.requestBroadcastSync(200, 100);
+        } else if (brightness.has_value()) {
             m_daliBus.sendDAPC(DaliAddressType::Broadcast, 0, *brightness);
             m_daliRegistry.requestBroadcastSync(200, 100);
         } else if (powerState.has_value()) {
-            if (*powerState)
-                m_daliBus.sendGearCommand(DaliAddressType::Broadcast, 0, OpCode::RecallMaxLevel);
-            else
-                m_daliBus.sendGearCommand(DaliAddressType::Broadcast, 0, OpCode::Off);
+            m_daliBus.sendGearCommand(DaliAddressType::Broadcast, 0, OpCode::RecallMaxLevel);
             m_daliRegistry.requestBroadcastSync(200, 100);
         }
         return;
@@ -731,17 +735,21 @@ void MqttBridge::handleLightCommand(std::string_view targetPath, std::string_vie
             auto [p2, ec2] = std::from_chars(grpPart.data(), grpPart.data() + grpPart.size(), groupId);
 
             if (ec1 == std::errc{} && ec2 == std::errc{} && groupId < 16) {
-                if (colorTemp.has_value()) {
-                    m_daliRegistry.setGroupColorTemp(busId, groupId, *colorTemp);
+                if (powerState.has_value() && !*powerState) {
+                    m_daliRegistry.setGroupPower(busId, groupId, false);
+                } else {
+                    if (colorTemp.has_value()) {
+                        m_daliRegistry.setGroupColorTemp(busId, groupId, *colorTemp);
+                    }
+                    if (color.has_value()) {
+                        m_daliRegistry.setGroupColor(busId, groupId, color->r, color->g, color->b, color->w, color->a,
+                                                     color->f);
+                    }
+                    if (brightness.has_value())
+                        m_daliRegistry.setGroupBrightness(busId, groupId, *brightness);
+                    else if (powerState.has_value())
+                        m_daliRegistry.setGroupPower(busId, groupId, true);
                 }
-                if (color.has_value()) {
-                    m_daliRegistry.setGroupColor(busId, groupId, color->r, color->g, color->b, color->w, color->a,
-                                                 color->f);
-                }
-                if (brightness.has_value())
-                    m_daliRegistry.setGroupBrightness(busId, groupId, *brightness);
-                else if (powerState.has_value())
-                    m_daliRegistry.setGroupPower(busId, groupId, *powerState);
             }
             return;
         }

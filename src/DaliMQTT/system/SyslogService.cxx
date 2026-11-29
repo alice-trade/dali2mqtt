@@ -12,8 +12,8 @@ namespace daliMQTT {
 
 static constexpr char TAG[] = "Syslog";
 
-static SyslogService* g_syslogServiceInstance = nullptr;
-static vprintf_like_t g_originalVprintf = nullptr;
+static std::atomic<SyslogService*> g_syslogServiceInstance{nullptr};
+static std::atomic<vprintf_like_t> g_originalVprintf{nullptr};
 
 SyslogService::SyslogService() = default;
 
@@ -38,20 +38,20 @@ esp_err_t SyslogService::start(const char* serverAddr) {
         return ESP_ERR_NO_MEM;
 
     m_running.store(true);
-    g_syslogServiceInstance = this;
+    g_syslogServiceInstance.store(this, std::memory_order_release);
     TaskHandle_t createdTask = nullptr;
 
     const BaseType_t res = xTaskCreate(syslogTaskRunner, "syslog_task", 4096, this, 4, &createdTask);
     if (res != pdPASS) {
         m_running.store(false);
-        g_syslogServiceInstance = nullptr;
+        g_syslogServiceInstance.store(nullptr, std::memory_order_release);
         vRingbufferDelete(m_ringBuf);
         m_ringBuf = nullptr;
         return ESP_FAIL;
     }
     m_taskHandle.store(createdTask);
 
-    g_originalVprintf = esp_log_set_vprintf(&syslogVprintfHook);
+    g_originalVprintf.store(esp_log_set_vprintf(&syslogVprintfHook), std::memory_order_release);
     ESP_LOGI(TAG, "Remote Syslog logging initialized -> %s:514", m_serverAddr.c_str());
     return ESP_OK;
 }
@@ -61,11 +61,10 @@ void SyslogService::stop() {
         return;
     }
 
-    if (g_originalVprintf) {
-        esp_log_set_vprintf(g_originalVprintf);
-        g_originalVprintf = nullptr;
+    if (const auto orig = g_originalVprintf.exchange(nullptr, std::memory_order_acq_rel)) {
+        esp_log_set_vprintf(orig);
     }
-    g_syslogServiceInstance = nullptr;
+    g_syslogServiceInstance.store(nullptr, std::memory_order_release);
 
     vTaskDelay(pdMS_TO_TICKS(30));
 
@@ -97,14 +96,14 @@ void SyslogService::stop() {
 
 int SyslogService::syslogVprintfHook(const char* format, va_list args) {
     int ret = 0;
-    if (g_originalVprintf) {
+    if (const auto orig = g_originalVprintf.load(std::memory_order_acquire)) {
         va_list cpy;
         va_copy(cpy, args);
-        ret = g_originalVprintf(format, cpy);
+        ret = orig(format, cpy);
         va_end(cpy);
     }
 
-    const auto* inst = g_syslogServiceInstance;
+    const auto* inst = g_syslogServiceInstance.load(std::memory_order_acquire);
     if (!inst || !inst->m_running.load(std::memory_order_relaxed) || !inst->m_ringBuf)
         return ret;
 
@@ -131,9 +130,11 @@ void SyslogService::syslogTaskRunner(void* arg) {
 }
 
 bool SyslogService::ensureSocketConnected() {
-    std::lock_guard<std::mutex> lock(m_socketMutex);
-    if (m_sockFd >= 0) {
-        return true;
+    {
+        std::lock_guard<std::mutex> lock(m_socketMutex);
+        if (m_sockFd >= 0) {
+            return true;
+        }
     }
 
     const int64_t now = esp_timer_get_time();
@@ -151,17 +152,20 @@ bool SyslogService::ensureSocketConnected() {
         return false;
     }
 
-    m_sockFd = socket(res->ai_family, res->ai_socktype, 0);
-    if (m_sockFd >= 0) {
+    int newFd = socket(res->ai_family, res->ai_socktype, 0);
+    if (newFd >= 0) {
         constexpr timeval tv{.tv_sec = 0, .tv_usec = 100'000};
-        setsockopt(m_sockFd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+        setsockopt(newFd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
-        if (connect(m_sockFd, res->ai_addr, res->ai_addrlen) != 0) {
-            close(m_sockFd);
-            m_sockFd = -1;
+        if (connect(newFd, res->ai_addr, res->ai_addrlen) != 0) {
+            close(newFd);
+            newFd = -1;
         }
     }
     freeaddrinfo(res);
+
+    std::lock_guard<std::mutex> lock(m_socketMutex);
+    m_sockFd = newFd;
     return m_sockFd >= 0;
 }
 

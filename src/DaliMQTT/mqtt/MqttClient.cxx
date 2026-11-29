@@ -26,6 +26,8 @@ esp_err_t MqttClient::init(const ConfigStructure& config) {
     if (auto* client = m_clientHandle.exchange(nullptr, std::memory_order_acq_rel)) {
         esp_mqtt_client_destroy(client);
     }
+    m_status.store(MqttStatus::Disconnected, std::memory_order_release);
+    m_caCert.reset();
 
     if (config.mqttUri.empty()) {
         ESP_LOGW(TAG, "MQTT Broker URI is empty. MQTT Client paused.");
@@ -52,8 +54,11 @@ esp_err_t MqttClient::init(const ConfigStructure& config) {
         uriSv.starts_with("mqtts://") || uriSv.starts_with("ssl://") || uriSv.find(":8883") != std::string_view::npos;
 
     if (!config.mqttCaCert.empty()) {
-        mqttCfg.broker.verification.certificate = config.mqttCaCert.c_str();
-        ESP_LOGI(TAG, "MQTT TLS: Using CA certificate (%zu bytes)", config.mqttCaCert.length());
+        const size_t certLen = config.mqttCaCert.length();
+        m_caCert = std::make_unique<char[]>(certLen + 1);
+        memcpy(m_caCert.get(), config.mqttCaCert.c_str(), certLen + 1);
+        mqttCfg.broker.verification.certificate = m_caCert.get();
+        ESP_LOGI(TAG, "MQTT TLS: Using CA certificate (%zu bytes)", certLen);
     } else if (isTls) {
         mqttCfg.broker.verification.crt_bundle_attach = esp_crt_bundle_attach;
         ESP_LOGI(TAG, "MQTT TLS: Using Root CRT Bundle");
@@ -74,7 +79,6 @@ esp_err_t MqttClient::init(const ConfigStructure& config) {
 
     esp_mqtt_client_register_event(client, MQTT_EVENT_ANY, mqttEventHandler, this);
     m_clientHandle.store(client, std::memory_order_release);
-    m_status.store(MqttStatus::Disconnected);
 
     ESP_LOGI(TAG, "MQTT Client initialized (URI: %s, ClientID: %s, TLS: %s)", config.mqttUri.c_str(),
              config.clientId.c_str(), isTls ? "YES" : "NO");
@@ -141,7 +145,7 @@ void MqttClient::mqttEventHandler(void* handlerArgs, esp_event_base_t, int32_t e
         break;
 
     case MQTT_EVENT_DATA:
-        if (self->m_dataCb && event->topic && event->data) {
+        if (self->m_dataCb && event->topic && (event->data || event->data_len == 0)) {
             if (event->current_data_offset == 0 && event->data_len == event->total_data_len) {
                 self->m_dataCb(event->topic, event->topic_len, event->data, event->data_len, self->m_dataCtx);
             } else {

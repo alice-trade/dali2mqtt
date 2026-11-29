@@ -47,7 +47,7 @@ static void test_mqtt_scene_command_parsing() {
     TEST_ASSERT_EQUAL_UINT8(0, parseScene("Scene 0").value());
     TEST_ASSERT_EQUAL_UINT8(7, parseScene("Scene 7").value());
     TEST_ASSERT_EQUAL_UINT8(15, parseScene("Scene 15").value());
-    TEST_ASSERT_FALSE(parseScene("Scene 16").has_value()); // За пределами 0..15
+    TEST_ASSERT_FALSE(parseScene("Scene 16").has_value());
 
     TEST_ASSERT_EQUAL_UINT8(5, parseScene(R"({"scene": 5})").value());
     TEST_ASSERT_FALSE(parseScene(R"({"scene": 20})").has_value());
