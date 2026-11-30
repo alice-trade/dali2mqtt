@@ -11,12 +11,27 @@ static constexpr char TAG[] = "SystemControls";
 static constexpr uint32_t BUTTON_LONG_PRESS_MS = 5000;
 
 SystemControls::~SystemControls() {
+    if (m_isrInstalled) {
+        gpio_isr_handler_remove(m_buttonPin);
+        m_isrInstalled = false;
+    }
     if (m_resetTimer) {
+        xTimerStop(m_resetTimer, 0);
         xTimerDelete(m_resetTimer, 0);
+        m_resetTimer = nullptr;
     }
 }
 
 esp_err_t SystemControls::init(const gpio_num_t bootButtonPin) {
+    if (m_isrInstalled) {
+        gpio_isr_handler_remove(m_buttonPin);
+        m_isrInstalled = false;
+    }
+    if (m_resetTimer) {
+        xTimerStop(m_resetTimer, 0);
+        xTimerDelete(m_resetTimer, 0);
+        m_resetTimer = nullptr;
+    }
     m_buttonPin = bootButtonPin;
 
     m_resetTimer = xTimerCreate("btn_poll_tmr", pdMS_TO_TICKS(100), pdTRUE, this, onButtonHeldTimer);
@@ -34,9 +49,17 @@ esp_err_t SystemControls::init(const gpio_num_t bootButtonPin) {
 
     esp_err_t err = gpio_install_isr_service(0);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
+        xTimerDelete(m_resetTimer, 0);
+        m_resetTimer = nullptr;
         return err;
     }
-    gpio_isr_handler_add(m_buttonPin, gpioButtonIsr, this);
+    err = gpio_isr_handler_add(m_buttonPin, gpioButtonIsr, this);
+    if (err != ESP_OK) {
+        xTimerDelete(m_resetTimer, 0);
+        m_resetTimer = nullptr;
+        return err;
+    }
+    m_isrInstalled = true;
 
     ESP_LOGI(TAG, "Hardware Reset Button initialized on GPIO %d (Hold 5s to reset)", m_buttonPin);
     return ESP_OK;

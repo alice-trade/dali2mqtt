@@ -90,7 +90,7 @@ static void test_input_frame_group_scheme() {
     TEST_ASSERT_EQUAL_UINT8(3, s_lastEvent.instanceType);
 }
 
-static void test_input_frame_broadcast_scheme() {
+static void test_input_frame_reject_non_event_scheme() {
     setup_input_registry();
 
     const uint32_t raw = (1UL << 23) | (1UL << 22) | (1UL << 15) | (1UL << 10) | 0x0002;
@@ -98,10 +98,7 @@ static void test_input_frame_broadcast_scheme() {
 
     s_registry->processInputDeviceFrame(rawFrame);
 
-    TEST_ASSERT_TRUE(s_eventFired);
-    TEST_ASSERT_TRUE(s_lastEvent.addressType == InputAddressType::Broadcast);
-    TEST_ASSERT_EQUAL_UINT8(0xFF, s_lastEvent.shortAddress);
-    TEST_ASSERT_EQUAL_UINT8(1, s_lastEvent.instanceNumber);
+    TEST_ASSERT_FALSE(s_eventFired);
 }
 
 void run_dali_input_events_tests() {
@@ -109,7 +106,7 @@ void run_dali_input_events_tests() {
     RUN_TEST(test_input_frame_short_addr_type_scheme);
     RUN_TEST(test_input_frame_short_addr_number_scheme);
     RUN_TEST(test_input_frame_group_scheme);
-    RUN_TEST(test_input_frame_broadcast_scheme);
+    RUN_TEST(test_input_frame_reject_non_event_scheme);
 
     s_registry.reset();
     s_bus.reset();

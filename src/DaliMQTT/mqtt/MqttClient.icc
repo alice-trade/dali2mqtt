@@ -10,6 +10,10 @@ inline MqttStatus MqttClient::getStatus() const noexcept {
     return m_status.load(std::memory_order_relaxed);
 }
 
+inline bool MqttClient::isInitialized() const noexcept {
+    return m_clientHandle.load(std::memory_order_acquire) != nullptr;
+}
+
 inline bool MqttClient::isConnected() const noexcept {
     return m_status.load(std::memory_order_relaxed) == MqttStatus::Connected;
 }

@@ -15,8 +15,8 @@
 namespace daliMQTT {
 struct OtaVersionInfo {
     etl::string<32> latestVersion{};
-    etl::string<160> releaseUrl{};
-    etl::string<160> firmwareUrl{};
+    etl::string<256> releaseUrl{};
+    etl::string<256> firmwareUrl{};
     bool updateAvailable{false};
     int64_t lastCheckTsSec{0};
 };

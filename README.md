@@ -238,10 +238,10 @@ The updated group mask is published to `{base_topic}/light/{long_address}/groups
   "instance": 1,
   "instance_type": 4,
   "event_code": 81,
-  "illuminance_lux": 100.0
+  "illuminance_raw": 81
 }
 ```
-*For occupancy sensors (`instance_type: 3`), a boolean `"occupied"` field is included; for light sensors (`instance_type: 4`), `"illuminance_lux"` is calculated automatically.*
+*For occupancy sensors (`instance_type: 3`), boolean `"occupied"` and `"movement"` fields are included for valid Part 303 events; for light sensors (`instance_type: 4`), the 10-bit relative `"illuminance_raw"` value (`0`–`1023`) is included.*
 
 ### Availability & Diagnostics
 

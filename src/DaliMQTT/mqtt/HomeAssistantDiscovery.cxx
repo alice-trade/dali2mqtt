@@ -20,13 +20,19 @@ void HomeAssistantDiscovery::publishAll(const ConfigStructure& config) const {
 
     ESP_LOGI(TAG, "Publishing Home Assistant MQTT Discovery (Prefix: %s)...", config.hassDiscoveryPrefix.c_str());
 
+    JsonDocument namesDoc;
+    if (!utils::loadDeviceNames(namesDoc)) {
+        namesDoc.to<JsonObject>();
+    }
+    const JsonObjectConst namesObj = namesDoc.as<JsonObjectConst>();
+
     const size_t devCount = m_registry.getDeviceCount();
     for (size_t i = 0; i < devCount; ++i) {
         const auto devOpt = m_registry.getDeviceAt(i);
         if (!devOpt)
             break;
         if (const auto* gear = etl::get_if<ControlGear>(&(*devOpt))) {
-            publishLight(*gear, config);
+            publishLight(*gear, config, &namesObj);
         }
     }
 
@@ -42,7 +48,8 @@ void HomeAssistantDiscovery::publishAll(const ConfigStructure& config) const {
     ESP_LOGI(TAG, "Home Assistant Discovery published successfully.");
 }
 
-void HomeAssistantDiscovery::publishLight(const ControlGear& gear, const ConfigStructure& config) const {
+void HomeAssistantDiscovery::publishLight(const ControlGear& gear, const ConfigStructure& config,
+                                          const JsonObjectConst* customNames) const {
     const auto addrStr = utils::longAddressToString(gear.longAddress);
     const uint8_t busId = gear.internalAddress.bus();
     const uint8_t shortAddr = gear.internalAddress.shortAddr();
@@ -50,93 +57,102 @@ void HomeAssistantDiscovery::publishLight(const ControlGear& gear, const ConfigS
     char uniqueId[64];
     snprintf(uniqueId, sizeof(uniqueId), "dali_%s_b%d_la_%s", config.clientId.c_str(), busId, addrStr.data());
 
-    char discTopic[128];
-    snprintf(discTopic, sizeof(discTopic), "%s/light/%s/config", config.hassDiscoveryPrefix.c_str(), uniqueId);
-
-    char stateTopic[128], cmdTopic[128], bridgeAvTopic[128];
+    char topicBuf[128];
+    char stateTopic[128];
     snprintf(stateTopic, sizeof(stateTopic), "%s/light/%s/state", config.mqttBaseTopic.c_str(), addrStr.data());
-    snprintf(cmdTopic, sizeof(cmdTopic), "%s/light/%s/set", config.mqttBaseTopic.c_str(), addrStr.data());
-    snprintf(bridgeAvTopic, sizeof(bridgeAvTopic), "%s%s", config.mqttBaseTopic.c_str(),
-             CONFIG_DALI2MQTT_MQTT_AVAILABILITY_TOPIC);
 
-    const std::string customName = utils::getDeviceCustomName(addrStr.data());
     char nameBuf[96];
-    if (!customName.empty()) {
-        snprintf(nameBuf, sizeof(nameBuf), "%s", customName.c_str());
+    const char* resolvedName = nullptr;
+    std::string fallbackName;
+    if (customNames != nullptr) {
+        if ((*customNames)[addrStr.data()].is<const char*>()) {
+            resolvedName = (*customNames)[addrStr.data()].as<const char*>();
+        }
+    } else {
+        fallbackName = utils::getDeviceCustomName(addrStr.data());
+        if (!fallbackName.empty()) {
+            resolvedName = fallbackName.c_str();
+        }
+    }
+
+    if (resolvedName && resolvedName[0] != '\0') {
+        snprintf(nameBuf, sizeof(nameBuf), "%s", resolvedName);
     } else {
         snprintf(nameBuf, sizeof(nameBuf), "DALI Light %s (B%d:SA%d)", addrStr.data(), busId, shortAddr);
     }
 
-    JsonDocument doc;
-    doc["name"] = nameBuf;
-    doc["unique_id"] = uniqueId;
-    doc["schema"] = "json";
-    doc["state_topic"] = stateTopic;
-    doc["command_topic"] = cmdTopic;
-    doc["brightness"] = true;
-    doc["availability_mode"] = "all";
-
-    auto avList = doc["availability"].to<JsonArray>();
-    auto bridgeAv = avList.add<JsonObject>();
-    bridgeAv["topic"] = bridgeAvTopic;
-    bridgeAv["payload_available"] = CONFIG_DALI2MQTT_MQTT_PAYLOAD_ONLINE;
-    bridgeAv["payload_not_available"] = CONFIG_DALI2MQTT_MQTT_PAYLOAD_OFFLINE;
-
-    auto deviceAv = avList.add<JsonObject>();
-    deviceAv["topic"] = stateTopic;
-    deviceAv["value_template"] = "{{ 'online' if value_json.available else 'offline' }}";
-    deviceAv["payload_available"] = "online";
-    deviceAv["payload_not_available"] = "offline";
-
-    if (gear.color.has_value()) {
-        const JsonArray modes = doc["supported_color_modes"].to<JsonArray>();
-        if (gear.color->supportsTc) {
-            modes.add("color_temp");
-            doc["min_mireds"] = gear.color->minMireds.value_or(153);
-            doc["max_mireds"] = gear.color->maxMireds.value_or(500);
-        }
-        if (gear.color->supportsRgb) {
-            if (gear.color->rgbChannels >= 4) {
-                modes.add("rgbw");
-            } else {
-                modes.add("rgb");
-            }
-        }
-    }
-
-    const auto devObj = doc["device"].to<JsonObject>();
     char devIdent[64];
     snprintf(devIdent, sizeof(devIdent), "dali_light_%s", addrStr.data());
-    devObj["identifiers"].add(devIdent);
-    devObj["name"] = nameBuf;
-    devObj["via_device"] = config.clientId.c_str();
 
-    char payloadBuf[1536];
-    serializeJson(doc, payloadBuf, sizeof(payloadBuf));
-    m_mqtt.publish(discTopic, payloadBuf, 1, true);
+    {
+        JsonDocument doc;
+        doc["name"] = nameBuf;
+        doc["unique_id"] = uniqueId;
+        doc["schema"] = "json";
+        doc["state_topic"] = stateTopic;
 
-    char faultUniqueId[64];
-    snprintf(faultUniqueId, sizeof(faultUniqueId), "dali_%s_b%d_la_%s_fault", config.clientId.c_str(), busId,
-             addrStr.data());
+        snprintf(topicBuf, sizeof(topicBuf), "%s/light/%s/set", config.mqttBaseTopic.c_str(), addrStr.data());
+        doc["command_topic"] = topicBuf;
+        doc["brightness"] = true;
+        doc["availability_mode"] = "all";
 
-    char faultDiscTopic[128];
-    snprintf(faultDiscTopic, sizeof(faultDiscTopic), "%s/binary_sensor/%s/config", config.hassDiscoveryPrefix.c_str(),
-             faultUniqueId);
+        auto avList = doc["availability"].to<JsonArray>();
+        auto bridgeAv = avList.add<JsonObject>();
+        snprintf(topicBuf, sizeof(topicBuf), "%s%s", config.mqttBaseTopic.c_str(),
+                 CONFIG_DALI2MQTT_MQTT_AVAILABILITY_TOPIC);
+        bridgeAv["topic"] = topicBuf;
+        bridgeAv["payload_available"] = CONFIG_DALI2MQTT_MQTT_PAYLOAD_ONLINE;
+        bridgeAv["payload_not_available"] = CONFIG_DALI2MQTT_MQTT_PAYLOAD_OFFLINE;
 
-    JsonDocument faultDoc;
-    faultDoc["name"] = "Lamp Fault";
-    faultDoc["unique_id"] = faultUniqueId;
-    faultDoc["device_class"] = "problem";
-    faultDoc["entity_category"] = "diagnostic";
-    faultDoc["state_topic"] = stateTopic;
-    faultDoc["value_template"] = "{{ 'ON' if value_json.lamp_failure else 'OFF' }}";
-    faultDoc["payload_on"] = "ON";
-    faultDoc["payload_off"] = "OFF";
-    faultDoc["device"]["identifiers"].add(devIdent);
+        auto deviceAv = avList.add<JsonObject>();
+        deviceAv["topic"] = stateTopic;
+        deviceAv["value_template"] = "{{ 'online' if value_json.available else 'offline' }}";
+        deviceAv["payload_available"] = "online";
+        deviceAv["payload_not_available"] = "offline";
 
-    char faultPayload[384];
-    serializeJson(faultDoc, faultPayload, sizeof(faultPayload));
-    m_mqtt.publish(faultDiscTopic, faultPayload, 1, true);
+        if (gear.color.has_value()) {
+            const JsonArray modes = doc["supported_color_modes"].to<JsonArray>();
+            if (gear.color->supportsTc) {
+                modes.add("color_temp");
+                doc["min_mireds"] = gear.color->minMireds.value_or(153);
+                doc["max_mireds"] = gear.color->maxMireds.value_or(500);
+            }
+            if (gear.color->supportsRgb) {
+                modes.add(gear.color->rgbChannels >= 4 ? "rgbw" : "rgb");
+            }
+        }
+
+        const auto devObj = doc["device"].to<JsonObject>();
+        devObj["identifiers"].add(devIdent);
+        devObj["name"] = nameBuf;
+        devObj["via_device"] = config.clientId.c_str();
+
+        snprintf(topicBuf, sizeof(topicBuf), "%s/light/%s/config", config.hassDiscoveryPrefix.c_str(), uniqueId);
+        std::lock_guard<std::mutex> lock(m_bufMutex);
+        serializeJson(doc, m_payloadBuf, sizeof(m_payloadBuf));
+        m_mqtt.publish(topicBuf, m_payloadBuf, 1, true);
+    }
+
+    {
+        snprintf(uniqueId, sizeof(uniqueId), "dali_%s_b%d_la_%s_fault", config.clientId.c_str(), busId, addrStr.data());
+        snprintf(topicBuf, sizeof(topicBuf), "%s/binary_sensor/%s/config", config.hassDiscoveryPrefix.c_str(),
+                 uniqueId);
+
+        JsonDocument faultDoc;
+        faultDoc["name"] = "Lamp Fault";
+        faultDoc["unique_id"] = uniqueId;
+        faultDoc["device_class"] = "problem";
+        faultDoc["entity_category"] = "diagnostic";
+        faultDoc["state_topic"] = stateTopic;
+        faultDoc["value_template"] = "{{ 'ON' if value_json.lamp_failure else 'OFF' }}";
+        faultDoc["payload_on"] = "ON";
+        faultDoc["payload_off"] = "OFF";
+        faultDoc["device"]["identifiers"].add(devIdent);
+
+        std::lock_guard<std::mutex> lock(m_bufMutex);
+        serializeJson(faultDoc, m_payloadBuf, sizeof(m_payloadBuf));
+        m_mqtt.publish(topicBuf, m_payloadBuf, 1, true);
+    }
 }
 
 void HomeAssistantDiscovery::publishGroup(const uint8_t busId, const uint8_t groupId,
@@ -186,9 +202,9 @@ void HomeAssistantDiscovery::publishGroup(const uint8_t busId, const uint8_t gro
     devObj["name"] = config.clientId.c_str();
     devObj["model"] = "ESP32 DALI Gateway";
 
-    char payloadBuf[512];
-    serializeJson(doc, payloadBuf, sizeof(payloadBuf));
-    m_mqtt.publish(discTopic, payloadBuf, 1, true);
+    std::lock_guard<std::mutex> lock(m_bufMutex);
+    serializeJson(doc, m_payloadBuf, sizeof(m_payloadBuf));
+    m_mqtt.publish(discTopic, m_payloadBuf, 1, true);
 }
 
 void HomeAssistantDiscovery::publishSceneSelector(const uint8_t busId, const ConfigStructure& config) const {
@@ -220,9 +236,9 @@ void HomeAssistantDiscovery::publishSceneSelector(const uint8_t busId, const Con
 
     doc["device"]["identifiers"].add(config.clientId.c_str());
 
-    char payloadBuf[640];
-    serializeJson(doc, payloadBuf, sizeof(payloadBuf));
-    m_mqtt.publish(discTopic, payloadBuf, 1, true);
+    std::lock_guard<std::mutex> lock(m_bufMutex);
+    serializeJson(doc, m_payloadBuf, sizeof(m_payloadBuf));
+    m_mqtt.publish(discTopic, m_payloadBuf, 1, true);
 }
 
 void HomeAssistantDiscovery::publishOtaUpdateEntity(const ConfigStructure& config) const {
@@ -250,8 +266,8 @@ void HomeAssistantDiscovery::publishOtaUpdateEntity(const ConfigStructure& confi
     devObj["model"] = "ESP32 DALI Bridge";
     devObj["manufacturer"] = "Alice-Trade";
 
-    char payloadBuf[384];
-    serializeJson(doc, payloadBuf, sizeof(payloadBuf));
-    m_mqtt.publish(discTopic, payloadBuf, 1, true);
+    std::lock_guard<std::mutex> lock(m_bufMutex);
+    serializeJson(doc, m_payloadBuf, sizeof(m_payloadBuf));
+    m_mqtt.publish(discTopic, m_payloadBuf, 1, true);
 }
 } // namespace daliMQTT

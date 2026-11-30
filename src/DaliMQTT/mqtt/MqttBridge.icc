@@ -4,19 +4,26 @@
 #ifndef DALIMQTT_MQTTBRIDGE_ICC
 #define DALIMQTT_MQTTBRIDGE_ICC
 
+#include <cstring>
+
 namespace daliMQTT {
 
 inline bool MqttBridge::enqueueIncomingMessage(const char* topic, const int topicLen, const char* data,
                                                const int dataLen) const {
-    if (!m_cmdQueue || topicLen <= 0 || topicLen >= static_cast<int>(decltype(MqttIncomingMessage::topic)::MAX_SIZE) ||
-        dataLen >= static_cast<int>(decltype(MqttIncomingMessage::payload)::MAX_SIZE)) {
+    if (!m_cmdQueue || !topic || topicLen <= 0 || topicLen >= static_cast<int>(MqttIncomingMessage::MAX_TOPIC_LEN) ||
+        dataLen < 0 || dataLen >= static_cast<int>(MqttIncomingMessage::MAX_PAYLOAD_LEN) || (dataLen > 0 && !data)) {
         return false;
     }
 
     MqttIncomingMessage msg{};
-    msg.topic.assign(topic, topicLen);
-    if (data && dataLen > 0) {
-        msg.payload.assign(data, dataLen);
+    memcpy(msg.topic, topic, static_cast<size_t>(topicLen));
+    msg.topic[topicLen] = '\0';
+    msg.topicLen = static_cast<uint16_t>(topicLen);
+
+    if (dataLen > 0) {
+        memcpy(msg.payload, data, static_cast<size_t>(dataLen));
+        msg.payload[dataLen] = '\0';
+        msg.payloadLen = static_cast<uint16_t>(dataLen);
     }
     const BaseType_t res = xQueueSend(m_cmdQueue, &msg, pdMS_TO_TICKS(100));
     if (res != pdTRUE) {

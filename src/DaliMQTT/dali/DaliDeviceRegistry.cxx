@@ -153,8 +153,16 @@ void DaliDeviceRegistry::processSnifferFrame(const DaliRawFrame& frame) {
 
                 switch (op) {
                 case OpCode::Off:
-                case OpCode::StepDownAndOff:
                     gState.currentLevel = 0;
+                    break;
+
+                case OpCode::StepDownAndOff:
+                    if (gState.currentLevel <= 1) {
+                        gState.currentLevel = 0;
+                    } else {
+                        gState.currentLevel = static_cast<uint8_t>(gState.currentLevel - 1);
+                        gState.lastLevel = gState.currentLevel;
+                    }
                     break;
 
                 case OpCode::RecallMaxLevel:
@@ -167,9 +175,9 @@ void DaliDeviceRegistry::processSnifferFrame(const DaliRawFrame& frame) {
 
                 case OpCode::OnAndStepUp:
                     if (gState.currentLevel == 0) {
-                        gState.currentLevel = (gState.lastLevel > 0) ? gState.lastLevel : 254;
+                        gState.currentLevel = 1;
                     } else {
-                        gState.currentLevel = static_cast<uint8_t>(std::min(254, gState.currentLevel + STEP_SIZE));
+                        gState.currentLevel = static_cast<uint8_t>(std::min<int>(254, gState.currentLevel + 1));
                     }
                     gState.lastLevel = gState.currentLevel;
                     break;
@@ -232,19 +240,40 @@ void DaliDeviceRegistry::processSnifferFrame(const DaliRawFrame& frame) {
                 notify = true;
             } else {
                 const auto op = static_cast<OpCode>(dataByte);
-                if (op == OpCode::Off || op == OpCode::StepDownAndOff) {
+                if (op == OpCode::Off) {
                     gear->currentLevel = 0;
                     notify = true;
+                } else if (op == OpCode::StepDownAndOff) {
+                    if (gear->currentLevel > 0) {
+                        if (gear->currentLevel <= gear->minLevel) {
+                            gear->currentLevel = 0;
+                        } else {
+                            gear->currentLevel = static_cast<uint8_t>(gear->currentLevel - 1);
+                            gear->lastLevel = gear->currentLevel;
+                        }
+                        notify = true;
+                    }
+                    requestSync(gear->internalAddress, 300);
                 } else if (op == OpCode::RecallMaxLevel) {
                     gear->currentLevel = gear->maxLevel;
+                    if (gear->currentLevel > 0)
+                        gear->lastLevel = gear->currentLevel;
                     notify = true;
                 } else if (op == OpCode::RecallMinLevel) {
                     gear->currentLevel = gear->minLevel;
+                    if (gear->currentLevel > 0)
+                        gear->lastLevel = gear->currentLevel;
                     notify = true;
-                } else if (op == OpCode::OnAndStepUp && gear->currentLevel == 0) {
-                    gear->currentLevel = (gear->lastLevel > 0) ? gear->lastLevel : gear->maxLevel;
+                } else if (op == OpCode::OnAndStepUp) {
+                    if (gear->currentLevel == 0) {
+                        gear->currentLevel = gear->minLevel;
+                    } else if (gear->currentLevel < gear->maxLevel) {
+                        gear->currentLevel = static_cast<uint8_t>(gear->currentLevel + 1);
+                    }
+                    if (gear->currentLevel > 0)
+                        gear->lastLevel = gear->currentLevel;
                     notify = true;
-                    requestSync(gear->internalAddress, 400);
+                    requestSync(gear->internalAddress, 300);
                 } else {
                     requestSync(gear->internalAddress, 300);
                 }
@@ -314,9 +343,7 @@ void DaliDeviceRegistry::processInputDeviceFrame(const DaliRawFrame& frame) cons
             ev.shortAddress = static_cast<uint8_t>((raw >> 17) & 0x1F);
             ev.instanceType = instanceField;
         } else {
-            ev.addressType = InputAddressType::Broadcast;
-            ev.shortAddress = 0xFF;
-            ev.instanceNumber = instanceField;
+            return;
         }
     }
 
@@ -916,11 +943,15 @@ esp_err_t DaliDeviceRegistry::removeDevice(const DaliLongAddress_t longAddr) {
             return ESP_ERR_NOT_FOUND;
 
         const auto intAddr = getIdentity(*it).internalAddress;
-        size_t mapIdx = (intAddr.bus() * 64) + intAddr.shortAddr();
-        if (etl::holds_alternative<InputDevice>(*it)) {
-            mapIdx += (BusCount * 64);
+        if (intAddr.bus() < BusCount && intAddr.isAssigned()) {
+            size_t mapIdx = (intAddr.bus() * 64) + intAddr.shortAddr();
+            if (etl::holds_alternative<InputDevice>(*it)) {
+                mapIdx += (BusCount * 64);
+            }
+            if (mapIdx < m_internalToLongMap.size()) {
+                m_internalToLongMap[mapIdx] = InvalidLongAddr;
+            }
         }
-        m_internalToLongMap[mapIdx] = InvalidLongAddr;
 
         m_groupAssignments.erase(longAddr);
         m_devices.erase(it);
@@ -957,38 +988,38 @@ void DaliDeviceRegistry::pollSingleDevice(const DaliInternalAddr addr) {
     {
         std::lock_guard<std::mutex> lock(m_registryMutex);
         for (auto& dev : m_devices) {
-            if (getIdentity(dev).internalAddress == addr) {
-                const bool availChanged = (getIdentity(dev).available != isOnline);
-                getIdentity(dev).available = isOnline;
+            auto* gear = etl::get_if<ControlGear>(&dev);
+            if (!gear || gear->internalAddress != addr)
+                continue;
 
-                if (auto* gear = etl::get_if<ControlGear>(&dev)) {
-                    if (isOnline) {
-                        const bool levelChanged = (gear->currentLevel != *levelOpt);
-                        const bool statusChanged = statusOpt.has_value() && (gear->statusByte != *statusOpt);
+            const bool availChanged = (gear->available != isOnline);
+            gear->available = isOnline;
 
-                        gear->currentLevel = *levelOpt;
-                        if (statusOpt.has_value()) {
-                            gear->statusByte = *statusOpt;
-                        }
-                        if (*levelOpt > 0)
-                            gear->lastLevel = *levelOpt;
+            if (isOnline) {
+                const bool levelChanged = (gear->currentLevel != *levelOpt);
+                const bool statusChanged = statusOpt.has_value() && (gear->statusByte != *statusOpt);
 
-                        if (!gear->staticDataLoaded) {
-                            needFetchMetadata = true;
-                        }
-
-                        if (levelChanged || statusChanged || availChanged || gear->initialSyncNeeded) {
-                            gear->initialSyncNeeded = false;
-                            copyGear = *gear;
-                            shouldNotify = true;
-                        }
-                    } else if (availChanged) {
-                        copyGear = *gear;
-                        shouldNotify = true;
-                    }
+                gear->currentLevel = *levelOpt;
+                if (statusOpt.has_value()) {
+                    gear->statusByte = *statusOpt;
                 }
-                break;
+                if (*levelOpt > 0)
+                    gear->lastLevel = *levelOpt;
+
+                if (!gear->staticDataLoaded) {
+                    needFetchMetadata = true;
+                }
+
+                if (levelChanged || statusChanged || availChanged || gear->initialSyncNeeded) {
+                    gear->initialSyncNeeded = false;
+                    copyGear = *gear;
+                    shouldNotify = true;
+                }
+            } else if (availChanged) {
+                copyGear = *gear;
+                shouldNotify = true;
             }
+            break;
         }
     }
 
@@ -1001,25 +1032,25 @@ void DaliDeviceRegistry::pollSingleDevice(const DaliInternalAddr addr) {
         {
             std::lock_guard<std::mutex> lock(m_registryMutex);
             for (auto& dev : m_devices) {
-                if (getIdentity(dev).internalAddress == addr) {
-                    if (auto* gear = etl::get_if<ControlGear>(&dev)) {
-                        gear->minLevel = minLevel;
-                        gear->maxLevel = maxLevel;
-                        gear->powerOnLevel = powerOnLevel;
-                        gear->systemFailureLevel = systemFailureLevel;
-                        gear->deviceType = deviceType;
-                        gear->color = color;
-                        gear->gtin = gtin;
-                        gear->staticDataLoaded = true;
+                auto* gear = etl::get_if<ControlGear>(&dev);
+                if (!gear || gear->internalAddress != addr)
+                    continue;
 
-                        m_nvsDirty = true;
-                        m_lastNvsDirtyTsMs = esp_timer_get_time() / 1000;
+                gear->minLevel = minLevel;
+                gear->maxLevel = maxLevel;
+                gear->powerOnLevel = powerOnLevel;
+                gear->systemFailureLevel = systemFailureLevel;
+                gear->deviceType = deviceType;
+                gear->color = color;
+                gear->gtin = gtin;
+                gear->staticDataLoaded = true;
 
-                        gearForAttributes = *gear;
-                        hasGearForAttributes = true;
-                    }
-                    break;
-                }
+                m_nvsDirty = true;
+                m_lastNvsDirtyTsMs = esp_timer_get_time() / 1000;
+
+                gearForAttributes = *gear;
+                hasGearForAttributes = true;
+                break;
             }
         }
         if (hasGearForAttributes && m_attributesCb) {
@@ -1047,28 +1078,36 @@ void DaliDeviceRegistry::scanBus() {
             seenGears.set(sa);
             const uint8_t devStatus = *statusOpt;
 
+            const auto h = m_bus.queryGear(DaliAddressType::Short, sa, OpCode::QueryRandomAddrH);
+            const auto m = m_bus.queryGear(DaliAddressType::Short, sa, OpCode::QueryRandomAddrM);
+            const auto l = m_bus.queryGear(DaliAddressType::Short, sa, OpCode::QueryRandomAddrL);
+            const uint32_t rawRandom =
+                (h && m && l) ? ((static_cast<uint32_t>(*h) << 16) | (static_cast<uint32_t>(*m) << 8) | (*l))
+                              : 0xFFFFFF;
+
             const auto existingLa = getLongAddress(DaliInternalAddr(busId, sa), false);
             DaliLongAddress_t longAddr;
 
-            if (existingLa.has_value() && *existingLa != InvalidLongAddr) {
+            if (rawRandom != 0xFFFFFF && rawRandom != 0x000000) {
+                longAddr = rawRandom;
+            } else if (existingLa.has_value() && *existingLa != InvalidLongAddr) {
                 longAddr = *existingLa;
             } else {
-                const auto h = m_bus.queryGear(DaliAddressType::Short, sa, OpCode::QueryRandomAddrH);
-                const auto m = m_bus.queryGear(DaliAddressType::Short, sa, OpCode::QueryRandomAddrM);
-                const auto l = m_bus.queryGear(DaliAddressType::Short, sa, OpCode::QueryRandomAddrL);
-                const uint32_t rawRandom =
-                    (h && m && l) ? ((static_cast<uint32_t>(*h) << 16) | (static_cast<uint32_t>(*m) << 8) | (*l))
-                                  : 0xFFFFFF;
-
-                if (rawRandom != 0xFFFFFF && rawRandom != 0x000000) {
-                    longAddr = rawRandom;
-                } else {
-                    longAddr = (0xFE0000 | (static_cast<uint32_t>(busId) << 8) | sa);
-                }
+                longAddr = (0xFE0000 | (static_cast<uint32_t>(busId) << 8) | sa);
             }
 
             {
                 std::lock_guard<std::mutex> lock(m_registryMutex);
+                for (auto it = m_devices.begin(); it != m_devices.end();) {
+                    auto* otherGear = etl::get_if<ControlGear>(&(*it));
+                    if (otherGear && otherGear->internalAddress == DaliInternalAddr(busId, sa) &&
+                        otherGear->longAddress != longAddr) {
+                        m_groupAssignments.erase(otherGear->longAddress);
+                        it = m_devices.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
                 auto it = std::ranges::find_if(m_devices, [longAddr](const DaliDevice& dev) {
                     return etl::holds_alternative<ControlGear>(dev) && getIdentity(dev).longAddress == longAddr;
                 });
@@ -1082,6 +1121,9 @@ void DaliDeviceRegistry::scanBus() {
                     gear.internalAddress = DaliInternalAddr(busId, sa);
                     gear.statusByte = devStatus;
                     gear.available = true;
+                    gear.staticDataLoaded = false;
+                    gear.initialSyncNeeded = true;
+                    m_internalToLongMap[(busId * 64) + sa] = longAddr;
                 } else if (!m_devices.full()) {
                     ControlGear gear;
                     gear.longAddress = longAddr;
@@ -1090,19 +1132,43 @@ void DaliDeviceRegistry::scanBus() {
                     gear.available = true;
                     gear.initialSyncNeeded = true;
                     m_devices.push_back(gear);
+                    m_internalToLongMap[(busId * 64) + sa] = longAddr;
                 }
-                m_internalToLongMap[(busId * 64) + sa] = longAddr;
             }
+            requestSync(DaliInternalAddr(busId, sa), 0);
             ESP_LOGI(TAG, "Gear detected at SA %d (LA: 0x%06lX)", sa, longAddr);
         }
 
-        const uint32_t inputQueryFrame = (static_cast<uint32_t>((sa << 1) | 1) << 16) | (0xFE << 8) | 0x30;
-        if (m_bus.queryRaw(inputQueryFrame, 24).has_value()) {
+        if (m_bus.queryDevice(sa, DeviceOpCode::QueryDeviceStatus).has_value()) {
             seenInputs.set(sa);
-            const DaliLongAddress_t longAddr = 0xFD0000 | sa;
+            const auto h = m_bus.queryDevice(sa, DeviceOpCode::QueryRandomAddrH);
+            const auto m = m_bus.queryDevice(sa, DeviceOpCode::QueryRandomAddrM);
+            const auto l = m_bus.queryDevice(sa, DeviceOpCode::QueryRandomAddrL);
+            const uint32_t rawRandom =
+                (h && m && l) ? ((static_cast<uint32_t>(*h) << 16) | (static_cast<uint32_t>(*m) << 8) | (*l))
+                              : 0xFFFFFF;
+
+            const auto existingInputLa = getLongAddress(DaliInternalAddr(busId, sa), true);
+            DaliLongAddress_t longAddr;
+            if (rawRandom != 0xFFFFFF && rawRandom != 0x000000) {
+                longAddr = rawRandom;
+            } else if (existingInputLa.has_value() && *existingInputLa != InvalidLongAddr) {
+                longAddr = *existingInputLa;
+            } else {
+                longAddr = (0xFD0000 | (static_cast<uint32_t>(busId) << 8) | sa);
+            }
 
             {
                 std::lock_guard<std::mutex> lock(m_registryMutex);
+                for (auto it = m_devices.begin(); it != m_devices.end();) {
+                    auto* otherInput = etl::get_if<InputDevice>(&(*it));
+                    if (otherInput && otherInput->internalAddress == DaliInternalAddr(busId, sa) &&
+                        otherInput->longAddress != longAddr) {
+                        it = m_devices.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
                 auto it = std::ranges::find_if(m_devices, [longAddr](const DaliDevice& dev) {
                     return etl::holds_alternative<InputDevice>(dev) && getIdentity(dev).longAddress == longAddr;
                 });
@@ -1115,16 +1181,17 @@ void DaliDeviceRegistry::scanBus() {
                     }
                     input.internalAddress = DaliInternalAddr(busId, sa);
                     input.available = true;
+                    m_internalToLongMap[(busId * 64) + sa + (BusCount * 64)] = longAddr;
                 } else if (!m_devices.full()) {
                     InputDevice input;
                     input.longAddress = longAddr;
                     input.internalAddress = DaliInternalAddr(busId, sa);
                     input.available = true;
                     m_devices.push_back(input);
+                    m_internalToLongMap[(busId * 64) + sa + (BusCount * 64)] = longAddr;
                 }
-                m_internalToLongMap[(busId * 64) + sa + (BusCount * 64)] = longAddr;
             }
-            ESP_LOGI(TAG, "Input Device detected at SA %d", sa);
+            ESP_LOGI(TAG, "Input Device detected at SA %d (LA: 0x%06lX)", sa, longAddr);
         }
 
         vTaskDelay(pdMS_TO_TICKS(CONFIG_DALI2MQTT_DALI_POLL_DELAY_MS));
@@ -1161,7 +1228,7 @@ void DaliDeviceRegistry::commissionNewDevices() {
     ScanCommissionGuard guard(m_scanCommissionActive, m_bus);
 
     QuiescentModeGuard quiescentGuard(m_bus);
-    m_bus.sendDeviceSpecial(0x00, 0x00, false);
+    m_bus.sendDeviceSpecial(DeviceSpecialOpCode::Terminate, 0x00, false);
     vTaskDelay(pdMS_TO_TICKS(50));
 
     ShortAddrMask occupiedAddresses;
@@ -1182,7 +1249,7 @@ void DaliDeviceRegistry::commissionNewDevices() {
     m_bus.sendGearSpecial(SpecialOpCode::Terminate, 0, false);
 
     m_bus.sendGearSpecial(SpecialOpCode::Initialise, 0xFF, true);
-    m_bus.sendDeviceSpecial(0x00, 0x00, false);
+    m_bus.sendDeviceSpecial(DeviceSpecialOpCode::Terminate, 0x00, false);
     vTaskDelay(pdMS_TO_TICKS(50));
     m_bus.sendGearSpecial(SpecialOpCode::Randomise, 0, true);
 
@@ -1190,6 +1257,8 @@ void DaliDeviceRegistry::commissionNewDevices() {
 
     uint8_t newlyAssignedCount = 0;
     uint8_t clashRetries = 0;
+    uint8_t verifyRetries = 0;
+    DaliLongAddress_t lastFailedLongAddr = InvalidLongAddr;
 
     while (occupiedAddresses.count() < 64) {
         const uint32_t longAddr = m_bus.findAddressBinarySearch(false);
@@ -1230,9 +1299,25 @@ void DaliDeviceRegistry::commissionNewDevices() {
             ESP_LOGI(TAG, "Successfully assigned Short Addr %d to Device 0x%06lX", targetShortAddr, longAddr);
             occupiedAddresses.set(targetShortAddr);
             newlyAssignedCount++;
+            verifyRetries = 0;
+            lastFailedLongAddr = InvalidLongAddr;
             m_bus.sendGearSpecial(SpecialOpCode::Withdraw, 0, false);
         } else {
-            ESP_LOGE(TAG, "Verify failed for Short Addr %d (Device 0x%06lX)", targetShortAddr, longAddr);
+            if (longAddr == lastFailedLongAddr) {
+                ++verifyRetries;
+            } else {
+                lastFailedLongAddr = longAddr;
+                verifyRetries = 1;
+            }
+            if (verifyRetries > 3) {
+                ESP_LOGE(TAG, "Device 0x%06lX did not withdraw after verify failures; aborting commissioning", longAddr);
+                break;
+            }
+            ESP_LOGE(TAG, "Verify failed for Short Addr %d (Device 0x%06lX, attempt %u/3)", targetShortAddr, longAddr,
+                     verifyRetries);
+            if (verifyRetries == 3) {
+                m_bus.sendGearSpecial(SpecialOpCode::Withdraw, 0, false);
+            }
         }
 
         vTaskDelay(pdMS_TO_TICKS(10));
@@ -1248,14 +1333,14 @@ void DaliDeviceRegistry::commissionNewDevices() {
 void DaliDeviceRegistry::commission24BitDevices() {
     ESP_LOGI(TAG, "Starting DALI Commissioning (Input Devices)...");
     ScanCommissionGuard guard(m_scanCommissionActive, m_bus);
+    QuiescentModeGuard quiescentGuard(m_bus);
 
     m_bus.sendGearSpecial(SpecialOpCode::Terminate, 0, false);
     vTaskDelay(pdMS_TO_TICKS(50));
 
     ShortAddrMask occupiedInputAddresses;
     for (uint8_t sa = 0; sa < 64; ++sa) {
-        const uint32_t queryFrame = (static_cast<uint32_t>((sa << 1) | 1) << 16) | (0xFE << 8) | 0x30;
-        if (m_bus.queryRaw(queryFrame, 24).has_value()) {
+        if (m_bus.queryDevice(sa, DeviceOpCode::QueryDeviceStatus).has_value()) {
             occupiedInputAddresses.set(sa);
         }
         vTaskDelay(pdMS_TO_TICKS(5));
@@ -1266,16 +1351,18 @@ void DaliDeviceRegistry::commission24BitDevices() {
         ESP_LOGW(TAG, "All 64 input device addresses are occupied.");
         return;
     }
-    m_bus.sendDeviceSpecial(0x00, 0x00, false);
-    m_bus.sendDeviceSpecial(0x01, 0x7F, true);
+    m_bus.sendDeviceSpecial(DeviceSpecialOpCode::Terminate, 0x00, false);
+    m_bus.sendDeviceSpecial(DeviceSpecialOpCode::Initialise, 0x7F, true);
     m_bus.sendGearSpecial(SpecialOpCode::Terminate, 0, false);
     vTaskDelay(pdMS_TO_TICKS(50));
-    m_bus.sendDeviceSpecial(0x02, 0x00, true);
+    m_bus.sendDeviceSpecial(DeviceSpecialOpCode::Randomise, 0x00, true);
 
     vTaskDelay(pdMS_TO_TICKS(100));
 
     uint8_t newlyAssignedCount = 0;
     uint8_t clashRetries = 0;
+    uint8_t verifyRetries = 0;
+    DaliLongAddress_t lastFailedLongAddr = InvalidLongAddr;
 
     while (occupiedInputAddresses.count() < 64) {
         const uint32_t longAddr = m_bus.findAddressBinarySearch(true);
@@ -1283,7 +1370,7 @@ void DaliDeviceRegistry::commission24BitDevices() {
         if (longAddr == ClashLongAddr) {
             if (++clashRetries <= 3) {
                 ESP_LOGW(TAG, "Input device clash detected. Re-randomising...");
-                m_bus.sendDeviceSpecial(0x02, 0x00, true);
+                m_bus.sendDeviceSpecial(DeviceSpecialOpCode::Randomise, 0x00, true);
                 vTaskDelay(pdMS_TO_TICKS(100));
                 continue;
             }
@@ -1307,23 +1394,39 @@ void DaliDeviceRegistry::commission24BitDevices() {
             break;
 
         const uint8_t progByte = targetShortAddr;
-        m_bus.sendDeviceSpecial(0x08, progByte, true);
+        m_bus.sendDeviceSpecial(DeviceSpecialOpCode::ProgramShortAddr, progByte, true);
 
-        const uint32_t verifyFrame = (0xC1U << 16) | (0x09U << 8) | progByte;
+        const uint32_t verifyFrame = (0xC1U << 16) | (static_cast<uint32_t>(DeviceSpecialOpCode::VerifyShortAddr) << 8) | progByte;
         const auto verifyResp = m_bus.queryRaw(verifyFrame, 24);
 
         if (verifyResp.has_value()) {
             ESP_LOGI(TAG, "Assigned Short Addr %d to Input Device 0x%06lX", targetShortAddr, longAddr);
             occupiedInputAddresses.set(targetShortAddr);
             newlyAssignedCount++;
-            m_bus.sendDeviceSpecial(0x04, 0x00, false);
+            verifyRetries = 0;
+            lastFailedLongAddr = InvalidLongAddr;
+            m_bus.sendDeviceSpecial(DeviceSpecialOpCode::Withdraw, 0x00, false);
         } else {
-            ESP_LOGE(TAG, "Verify failed for Input Device 0x%06lX", longAddr);
+            if (longAddr == lastFailedLongAddr) {
+                ++verifyRetries;
+            } else {
+                lastFailedLongAddr = longAddr;
+                verifyRetries = 1;
+            }
+            if (verifyRetries > 3) {
+                ESP_LOGE(TAG, "Input Device 0x%06lX did not withdraw after verify failures; aborting commissioning",
+                         longAddr);
+                break;
+            }
+            ESP_LOGE(TAG, "Verify failed for Input Device 0x%06lX (attempt %u/3)", longAddr, verifyRetries);
+            if (verifyRetries == 3) {
+                m_bus.sendDeviceSpecial(DeviceSpecialOpCode::Withdraw, 0x00, false);
+            }
         }
         vTaskDelay(pdMS_TO_TICKS(10));
     }
 
-    m_bus.sendDeviceSpecial(0x00, 0x00, false);
+    m_bus.sendDeviceSpecial(DeviceSpecialOpCode::Terminate, 0x00, false);
     vTaskDelay(pdMS_TO_TICKS(200));
     ESP_LOGI(TAG, "Input Device Commissioning complete. Newly assigned: %u", newlyAssignedCount);
 
@@ -1371,28 +1474,49 @@ bool DaliDeviceRegistry::loadAddressMapFromNvs() {
 
     const size_t count = bytesToRead / sizeof(AddressMapBlobItem);
     m_devices.clear();
+    m_groupAssignments.clear();
     m_internalToLongMap.fill(InvalidLongAddr);
 
     for (size_t i = 0; i < count; ++i) {
+        if (m_devices.full()) {
+            ESP_LOGW(TAG, "Registry capacity reached while loading NVS cache");
+            break;
+        }
+
         const auto& item = m_nvsBlobScratchpad[i];
-        DaliInternalAddr addr(item.internalAddress);
-        size_t mapIdx = (addr.bus() * 64) + addr.shortAddr();
-        if (!item.isInput && item.groupMask != 0) {
+        const DaliInternalAddr addr(item.internalAddress);
+        if (addr.bus() >= BusCount || !addr.isAssigned()) {
+            ESP_LOGW(TAG, "Skipping NVS entry 0x%06lX with invalid internal address 0x%04X", item.longAddress,
+                     item.internalAddress);
+            continue;
+        }
+
+        const size_t baseIdx = (addr.bus() * 64) + addr.shortAddr();
+        const size_t mapIdx = item.isInput ? (baseIdx + (BusCount * 64)) : baseIdx;
+        if (mapIdx >= m_internalToLongMap.size()) {
+            continue;
+        }
+
+        char safeGtin[sizeof(item.gtin) + 1]{};
+        memcpy(safeGtin, item.gtin, sizeof(item.gtin));
+        safeGtin[sizeof(item.gtin)] = '\0';
+
+        if (!item.isInput && item.groupMask != 0 && !m_groupAssignments.full()) {
             m_groupAssignments[item.longAddress] = GroupMask(item.groupMask);
         }
         if (item.isInput) {
             InputDevice dev;
             dev.longAddress = item.longAddress;
             dev.internalAddress = addr;
-            dev.gtin = item.gtin;
+            dev.gtin = safeGtin;
             dev.available = false;
             m_devices.push_back(dev);
-            m_internalToLongMap[mapIdx + (BusCount * 64)] = item.longAddress;
+            m_internalToLongMap[mapIdx] = item.longAddress;
         } else {
             ControlGear gear;
             gear.longAddress = item.longAddress;
             gear.internalAddress = addr;
-            gear.gtin = item.gtin;
+            gear.gtin = safeGtin;
             gear.minLevel = item.minLevel;
             gear.maxLevel = item.maxLevel;
             gear.powerOnLevel = item.powerOnLevel;

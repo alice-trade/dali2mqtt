@@ -5,29 +5,51 @@
 #include <cstring>
 #include <esp_crt_bundle.h>
 #include <esp_log.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 #include <string_view>
 
 namespace daliMQTT {
 
 static constexpr char TAG[] = "MqttClient";
 
+namespace {
+struct ActiveOpGuard {
+    std::atomic<uint32_t>& count;
+    explicit ActiveOpGuard(std::atomic<uint32_t>& c) noexcept : count(c) {
+        count.fetch_add(1, std::memory_order_seq_cst);
+    }
+    ~ActiveOpGuard() { count.fetch_sub(1, std::memory_order_seq_cst); }
+};
+} // namespace
+
 MqttClient::MqttClient() = default;
 
 MqttClient::~MqttClient() {
-    disconnect();
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (auto* client = m_clientHandle.exchange(nullptr, std::memory_order_acq_rel)) {
+    destroyClientLocked();
+}
+
+void MqttClient::destroyClientLocked() {
+    m_status.store(MqttStatus::Disconnected, std::memory_order_release);
+    auto* client = m_clientHandle.exchange(nullptr, std::memory_order_seq_cst);
+    const bool wasStarted = m_started;
+    m_started = false;
+    if (client) {
+        if (wasStarted) {
+            esp_mqtt_client_stop(client);
+        }
+        while (m_activeOps.load(std::memory_order_seq_cst) > 0) {
+            vTaskDelay(pdMS_TO_TICKS(1));
+        }
         esp_mqtt_client_destroy(client);
     }
+    m_caCert.reset();
 }
 
 esp_err_t MqttClient::init(const ConfigStructure& config) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (auto* client = m_clientHandle.exchange(nullptr, std::memory_order_acq_rel)) {
-        esp_mqtt_client_destroy(client);
-    }
-    m_status.store(MqttStatus::Disconnected, std::memory_order_release);
-    m_caCert.reset();
+    destroyClientLocked();
 
     if (config.mqttUri.empty()) {
         ESP_LOGW(TAG, "MQTT Broker URI is empty. MQTT Client paused.");
@@ -87,18 +109,22 @@ esp_err_t MqttClient::init(const ConfigStructure& config) {
 
 void MqttClient::connect() {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (auto* client = m_clientHandle.load(std::memory_order_acquire);
-        client && m_status.load() == MqttStatus::Disconnected) {
-        m_status.store(MqttStatus::Connecting);
-        esp_mqtt_client_start(client);
+    if (auto* client = m_clientHandle.load(std::memory_order_acquire); client && !m_started) {
+        m_status.store(MqttStatus::Connecting, std::memory_order_release);
+        if (esp_mqtt_client_start(client) == ESP_OK) {
+            m_started = true;
+        } else {
+            m_status.store(MqttStatus::Disconnected, std::memory_order_release);
+        }
     }
 }
 
 void MqttClient::disconnect() {
     std::lock_guard<std::mutex> lock(m_mutex);
-    if (auto* client = m_clientHandle.load(std::memory_order_acquire)) {
-        m_status.store(MqttStatus::Disconnected);
+    m_status.store(MqttStatus::Disconnected, std::memory_order_release);
+    if (auto* client = m_clientHandle.load(std::memory_order_acquire); client && m_started) {
         esp_mqtt_client_stop(client);
+        m_started = false;
     }
 }
 
@@ -109,7 +135,8 @@ void MqttClient::reload(const ConfigStructure& config) {
 }
 
 esp_err_t MqttClient::publish(const char* topic, const char* payload, const int qos, const bool retain) {
-    auto* client = m_clientHandle.load(std::memory_order_acquire);
+    ActiveOpGuard guard(m_activeOps);
+    auto* client = m_clientHandle.load(std::memory_order_seq_cst);
     if (!client || !isConnected())
         return ESP_ERR_INVALID_STATE;
     const int len = payload ? static_cast<int>(strlen(payload)) : 0;
@@ -118,7 +145,8 @@ esp_err_t MqttClient::publish(const char* topic, const char* payload, const int 
 }
 
 esp_err_t MqttClient::subscribe(const char* topic, const int qos) {
-    auto* client = m_clientHandle.load(std::memory_order_acquire);
+    ActiveOpGuard guard(m_activeOps);
+    auto* client = m_clientHandle.load(std::memory_order_seq_cst);
     if (!client || !isConnected())
         return ESP_ERR_INVALID_STATE;
     const int msgId = esp_mqtt_client_subscribe(client, topic, qos);

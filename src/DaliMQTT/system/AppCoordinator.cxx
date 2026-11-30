@@ -68,9 +68,13 @@ void AppCoordinator::handleNetworkConnected() {
 
     if (cfg->isMqttConfigured()) {
         ESP_LOGI(TAG, "Connecting to MQTT broker: %s", cfg->mqttUri.c_str());
-        m_lastPublishedHealth.reset();
-        m_deps.mqttClient.init(*cfg);
-        m_deps.mqttBridge.start();
+        if (!m_deps.mqttClient.isInitialized()) {
+            m_deps.mqttClient.init(*cfg);
+            m_deps.mqttBridge.start();
+        }
+        if (!m_deps.mqttClient.isConnected()) {
+            m_lastPublishedHealth.reset();
+        }
         m_deps.mqttClient.connect();
         m_state.store(AppState::RunningNormal);
     } else {

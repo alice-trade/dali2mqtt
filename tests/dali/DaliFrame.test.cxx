@@ -63,6 +63,7 @@ static void test_dali_long_address_conversions() {
 
 static void test_dali_part304_sensor_lux_math() {
     TEST_ASSERT_EQUAL_FLOAT(0.0f, utils::rawToLux(0));
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, utils::rawToLux(0xFF));
 
     // raw = 1 -> 10^0 = 1 Lux
     TEST_ASSERT_FLOAT_WITHIN(0.01f, 1.0f, utils::rawToLux(1));
@@ -79,12 +80,24 @@ static void test_dali_part304_sensor_lux_math() {
 
 static void test_dali_part303_occupancy_math() {
     TEST_ASSERT_FALSE(utils::isOccupied(0x00));
-    TEST_ASSERT_FALSE(utils::isOccupied(0xF0));
+    TEST_ASSERT_FALSE(utils::hasMovement(0x00));
 
-    TEST_ASSERT_TRUE(utils::isOccupied(0x01));
+    // Bit 0 = movement only (vacant)
+    TEST_ASSERT_FALSE(utils::isOccupied(0x01));
+    TEST_ASSERT_TRUE(utils::hasMovement(0x01));
+
+    // Bit 1 = occupied (no movement)
     TEST_ASSERT_TRUE(utils::isOccupied(0x02));
+    TEST_ASSERT_FALSE(utils::hasMovement(0x02));
+
+    // Bit 0 + Bit 1 = occupied + movement
     TEST_ASSERT_TRUE(utils::isOccupied(0x03));
-    TEST_ASSERT_TRUE(utils::isOccupied(0x55));
+    TEST_ASSERT_TRUE(utils::hasMovement(0x03));
+
+    // High bits non-zero -> invalid Part 303 event frame
+    TEST_ASSERT_FALSE(utils::isValidOccupancyEvent(0x55));
+    TEST_ASSERT_FALSE(utils::isOccupied(0x55));
+    TEST_ASSERT_FALSE(utils::isValidOccupancyEvent(0x1002));
 }
 
 static void test_dali_raw_frame_properties() {

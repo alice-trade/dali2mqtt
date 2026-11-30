@@ -37,6 +37,7 @@ class MqttClient {
     esp_err_t subscribe(const char* topic, int qos = 0);
 
     [[nodiscard]] inline MqttStatus getStatus() const noexcept;
+    [[nodiscard]] inline bool isInitialized() const noexcept;
     [[nodiscard]] inline bool isConnected() const noexcept;
 
     inline void setConnectedCallback(MqttConnectedCallback cb, void* ctx) noexcept;
@@ -45,11 +46,14 @@ class MqttClient {
 
   private:
     static void mqttEventHandler(void* handlerArgs, esp_event_base_t base, int32_t eventId, void* eventData);
+    void destroyClientLocked();
 
     mutable std::mutex m_mutex{};
     std::unique_ptr<char[]> m_caCert{};
     std::atomic<esp_mqtt_client_handle_t> m_clientHandle{nullptr};
     std::atomic<MqttStatus> m_status{MqttStatus::Disconnected};
+    std::atomic<uint32_t> m_activeOps{0};
+    bool m_started{false};
 
     MqttConnectedCallback m_connectedCb{nullptr};
     void* m_connectedCtx{nullptr};

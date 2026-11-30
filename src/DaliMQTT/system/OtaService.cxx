@@ -19,6 +19,17 @@ namespace daliMQTT {
 static constexpr char TAG[] = "OtaService";
 
 namespace {
+template <size_t N>
+bool assignStringSafe(etl::string<N>& dest, std::string_view src, const char* fieldName) {
+    if (src.size() > dest.max_size()) {
+        ESP_LOGW(TAG, "OTA field '%s' length (%zu) exceeds capacity (%zu), ignoring", fieldName, src.size(),
+                 dest.max_size());
+        return false;
+    }
+    dest.assign(src.data(), src.size());
+    return true;
+}
+
 constexpr std::array<uint32_t, 3> parseSemver(std::string_view ver) noexcept {
     if (ver.starts_with("v") || ver.starts_with("V")) {
         ver.remove_prefix(1);
@@ -77,7 +88,10 @@ esp_err_t OtaService::startUpdate(const char* url) {
         std::lock_guard<std::mutex> lock(m_infoMutex);
         m_targetUrl = m_versionInfo.firmwareUrl;
     } else {
-        m_targetUrl = url;
+        if (!assignStringSafe(m_targetUrl, url, "url")) {
+            m_isUpdating.store(false);
+            return ESP_ERR_INVALID_ARG;
+        }
     }
 
     if (m_targetUrl.empty()) {
@@ -174,6 +188,11 @@ esp_err_t OtaService::performAppOta(const char* appUrl) {
 esp_err_t OtaService::checkForUpdateAsync(const char* manifestUrl, const bool autoInstall, const bool forceInstall) {
     if (!manifestUrl || strlen(manifestUrl) == 0)
         return ESP_ERR_INVALID_ARG;
+    const std::string_view urlSv(manifestUrl);
+    if (urlSv.size() > m_manifestUrl.max_size()) {
+        ESP_LOGE(TAG, "Manifest URL length (%zu) exceeds capacity (%zu)", urlSv.size(), m_manifestUrl.max_size());
+        return ESP_ERR_INVALID_ARG;
+    }
     if (m_isUpdating.load() || m_isCheckingVersion.exchange(true))
         return ESP_ERR_INVALID_STATE;
 
@@ -181,7 +200,7 @@ esp_err_t OtaService::checkForUpdateAsync(const char* manifestUrl, const bool au
     m_forceInstallAfterCheck.store(forceInstall, std::memory_order_relaxed);
     {
         std::lock_guard<std::mutex> lock(m_infoMutex);
-        m_manifestUrl = manifestUrl;
+        m_manifestUrl.assign(urlSv.data(), urlSv.size());
     }
 
     if (xTaskCreate(versionCheckTaskRunner, "ota_ver_chk", 10240, this, 3, nullptr) != pdPASS) {
@@ -214,24 +233,24 @@ bool OtaService::parseAndStoreManifest(const JsonDocument& doc, OtaVersionInfo& 
         std::string_view tag(doc["tag_name"].as<const char*>());
         if (tag.starts_with("v") || tag.starts_with("V"))
             tag.remove_prefix(1);
-        info.latestVersion.assign(tag.data(), tag.size());
+        assignStringSafe(info.latestVersion, tag, "tag_name");
     } else if (doc["version"].is<const char*>()) {
         std::string_view ver(doc["version"].as<const char*>());
         if (ver.starts_with("v") || ver.starts_with("V"))
             ver.remove_prefix(1);
-        info.latestVersion.assign(ver.data(), ver.size());
+        assignStringSafe(info.latestVersion, ver, "version");
     }
 
     if (doc["html_url"].is<const char*>()) {
-        info.releaseUrl = doc["html_url"].as<const char*>();
+        assignStringSafe(info.releaseUrl, doc["html_url"].as<const char*>(), "html_url");
     } else if (doc["release_url"].is<const char*>()) {
-        info.releaseUrl = doc["release_url"].as<const char*>();
+        assignStringSafe(info.releaseUrl, doc["release_url"].as<const char*>(), "release_url");
     }
 
     if (doc["firmware_url"].is<const char*>()) {
-        info.firmwareUrl = doc["firmware_url"].as<const char*>();
+        assignStringSafe(info.firmwareUrl, doc["firmware_url"].as<const char*>(), "firmware_url");
     } else if (doc["url"].is<const char*>()) {
-        info.firmwareUrl = doc["url"].as<const char*>();
+        assignStringSafe(info.firmwareUrl, doc["url"].as<const char*>(), "url");
     } else if (doc["assets"].is<JsonArrayConst>()) {
         for (JsonObjectConst asset : doc["assets"].as<JsonArrayConst>()) {
             if (asset["browser_download_url"].is<const char*>()) {
@@ -239,16 +258,16 @@ bool OtaService::parseAndStoreManifest(const JsonDocument& doc, OtaVersionInfo& 
                 const std::string_view urlSv(dlUrl);
                 if (urlSv.ends_with(".bin")) {
 #if defined(CONFIG_IDF_TARGET)
-                    if (urlSv.find(CONFIG_IDF_TARGET) != std::string_view::npos) {
-                        info.firmwareUrl = dlUrl;
+                    if (urlSv.find(CONFIG_IDF_TARGET) != std::string_view::npos &&
+                        assignStringSafe(info.firmwareUrl, urlSv, "browser_download_url")) {
                         break;
                     }
 #endif
                     if (info.firmwareUrl.empty()) {
-                        info.firmwareUrl = dlUrl;
+                        assignStringSafe(info.firmwareUrl, urlSv, "browser_download_url");
                     }
                 } else if (info.firmwareUrl.empty()) {
-                    info.firmwareUrl = dlUrl;
+                    assignStringSafe(info.firmwareUrl, urlSv, "browser_download_url");
                 }
             }
         }
@@ -259,7 +278,7 @@ bool OtaService::parseAndStoreManifest(const JsonDocument& doc, OtaVersionInfo& 
     }
 
     if (info.latestVersion.empty()) {
-        info.latestVersion = DALIMQTT_VERSION;
+        assignStringSafe(info.latestVersion, DALIMQTT_VERSION, "installed_version");
     }
 
     info.updateAvailable = isNewerVersion(info.latestVersion.c_str(), DALIMQTT_VERSION);

@@ -7,6 +7,8 @@
 #include "dali/DaliDeviceRegistry.hxx"
 #include "mqtt/MqttClient.hxx"
 #include "system/ConfigStructure.hxx"
+#include <ArduinoJson.h>
+#include <mutex>
 
 namespace daliMQTT {
 
@@ -16,7 +18,8 @@ class HomeAssistantDiscovery {
     ~HomeAssistantDiscovery() = default;
 
     void publishAll(const ConfigStructure& config) const;
-    void publishLight(const ControlGear& gear, const ConfigStructure& config) const;
+    void publishLight(const ControlGear& gear, const ConfigStructure& config,
+                      const JsonObjectConst* customNames = nullptr) const;
     void publishGroup(uint8_t busId, uint8_t groupId, const ConfigStructure& config) const;
     void publishSceneSelector(uint8_t busId, const ConfigStructure& config) const;
     void publishOtaUpdateEntity(const ConfigStructure& config) const;
@@ -24,6 +27,8 @@ class HomeAssistantDiscovery {
   private:
     MqttClient& m_mqtt;
     DaliDeviceRegistry& m_registry;
+    mutable std::mutex m_bufMutex{};
+    mutable char m_payloadBuf[1536]{};
 };
 
 } // namespace daliMQTT

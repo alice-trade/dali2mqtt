@@ -147,7 +147,7 @@ class DaliDeviceRegistry {
         bool active{false};
 
         explicit QuiescentModeGuard(DaliBusEngine& b) : bus(b) {
-            if (bus.sendDeviceCommand(0xFF, 0x1D, true) == ESP_OK) {
+            if (bus.sendDeviceCommand(0xFF, DeviceOpCode::StartQuiescentMode, true) == ESP_OK) {
                 active = true;
                 vTaskDelay(pdMS_TO_TICKS(50));
             }
@@ -155,7 +155,7 @@ class DaliDeviceRegistry {
 
         ~QuiescentModeGuard() {
             if (active) {
-                bus.sendDeviceCommand(0xFF, 0x1E, true);
+                bus.sendDeviceCommand(0xFF, DeviceOpCode::StopQuiescentMode, true);
                 vTaskDelay(pdMS_TO_TICKS(50));
             }
         }

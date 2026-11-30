@@ -11,6 +11,8 @@
 #include <ArduinoJson.h>
 #include <charconv>
 #include <esp_log.h>
+#include <memory>
+#include <new>
 
 namespace daliMQTT {
 
@@ -21,7 +23,7 @@ MqttBridge::MqttBridge(MqttClient& mqtt, DaliDeviceRegistry& daliRegistry, DaliB
     : m_mqtt(mqtt), m_daliRegistry(daliRegistry), m_daliBus(daliBus), m_config(config), m_ota(ota), m_network(network),
       m_discovery(m_mqtt, m_daliRegistry) {
     m_cmdQueue = xQueueCreate(CMD_QUEUE_CAPACITY, sizeof(MqttIncomingMessage));
-    m_daliEventsQueue = xQueueCreate(16, sizeof(DeviceStateChangeEvent));
+    m_daliEventsQueue = xQueueCreate(32, sizeof(DaliBridgeEvent));
 }
 
 MqttBridge::~MqttBridge() {
@@ -82,6 +84,8 @@ void MqttBridge::stop() {
     m_daliRegistry.setDeviceAttributesCallback(nullptr, nullptr);
     m_mqtt.setConnectedCallback(nullptr, nullptr);
     m_mqtt.setDataCallback(nullptr, nullptr);
+    m_ota.setProgressCallback(nullptr, nullptr);
+    m_ota.setVersionCallback(nullptr, nullptr);
 
     for (int i = 0; i < 50 && m_taskHandle.load(std::memory_order_acquire) != nullptr; ++i) {
         vTaskDelay(pdMS_TO_TICKS(10));
@@ -172,7 +176,8 @@ void MqttBridge::onMqttDataReceivedBridge(const char* topic, const int tLen, con
 void MqttBridge::onDaliDeviceStateChanged(const DeviceStateChangeEvent& event, void* ctx) {
     const auto* self = static_cast<MqttBridge*>(ctx);
     if (self->m_daliEventsQueue) {
-        xQueueSend(self->m_daliEventsQueue, &event, 0);
+        const DaliBridgeEvent qEv(event);
+        xQueueSend(self->m_daliEventsQueue, &qEv, 0);
     }
 }
 
@@ -216,12 +221,18 @@ void MqttBridge::publishDeviceStateInternal(const DeviceStateChangeEvent& event)
 
 void MqttBridge::onDaliGroupStateChanged(const GroupStateChangeEvent& event, void* ctx) {
     const auto* self = static_cast<MqttBridge*>(ctx);
-    if (!self->m_mqtt.isConnected())
+    if (self->m_daliEventsQueue) {
+        const DaliBridgeEvent qEv(event);
+        xQueueSend(self->m_daliEventsQueue, &qEv, 0);
+    }
+}
+
+void MqttBridge::publishGroupStateInternal(const GroupStateChangeEvent& event) const {
+    if (!m_mqtt.isConnected())
         return;
 
     char topic[128];
-    snprintf(topic, sizeof(topic), "%s/light/bus/%d/group/%d/state", self->m_baseTopic.c_str(), event.busId,
-             event.groupId);
+    snprintf(topic, sizeof(topic), "%s/light/bus/%d/group/%d/state", m_baseTopic.c_str(), event.busId, event.groupId);
 
     JsonDocument doc;
     doc["state"] = (event.level > 0) ? "ON" : "OFF";
@@ -238,7 +249,7 @@ void MqttBridge::onDaliGroupStateChanged(const GroupStateChangeEvent& event, voi
 
     char payload[256];
     serializeJson(doc, payload, sizeof(payload));
-    self->m_mqtt.publish(topic, payload, 0, false);
+    m_mqtt.publish(topic, payload, 0, false);
 }
 
 void MqttBridge::onOtaProgressChanged(const OtaProgressEvent& event, void* ctx) {
@@ -268,7 +279,7 @@ void MqttBridge::replayAllCachedStates() const {
             }
             publishDeviceStateInternal(ev);
             if (gear->staticDataLoaded) {
-                publishDeviceAttributes(*gear);
+                publishDeviceAttributesInternal(makeDeviceAttributesEvent(*gear));
             }
             vTaskDelay(pdMS_TO_TICKS(2));
         }
@@ -282,7 +293,7 @@ void MqttBridge::replayAllCachedStates() const {
                                      .level = gState.currentLevel,
                                      .colorTemp = gState.colorTemp,
                                      .rgb = gState.rgb};
-            onDaliGroupStateChanged(ev, const_cast<MqttBridge*>(this));
+            publishGroupStateInternal(ev);
 
             vTaskDelay(pdMS_TO_TICKS(2));
         }
@@ -293,7 +304,14 @@ void MqttBridge::replayAllCachedStates() const {
 
 void MqttBridge::onDaliInputEvent(const InputDeviceEvent& event, void* ctx) {
     const auto* self = static_cast<MqttBridge*>(ctx);
-    if (!self->m_mqtt.isConnected())
+    if (self->m_daliEventsQueue) {
+        const DaliBridgeEvent qEv(event);
+        xQueueSend(self->m_daliEventsQueue, &qEv, 0);
+    }
+}
+
+void MqttBridge::publishInputEventInternal(const InputDeviceEvent& event) const {
+    if (!m_mqtt.isConnected())
         return;
     auto typeStr = "short";
     char addrStr[16];
@@ -311,7 +329,7 @@ void MqttBridge::onDaliInputEvent(const InputDeviceEvent& event, void* ctx) {
     }
 
     char topic[128];
-    snprintf(topic, sizeof(topic), "%s/event/%s/%s", self->m_baseTopic.c_str(), typeStr, addrStr);
+    snprintf(topic, sizeof(topic), "%s/event/%s/%s", m_baseTopic.c_str(), typeStr, addrStr);
 
     JsonDocument doc;
     doc["type"] = "event";
@@ -321,16 +339,19 @@ void MqttBridge::onDaliInputEvent(const InputDeviceEvent& event, void* ctx) {
     doc["instance_type"] = event.instanceType;
     doc["event_code"] = event.eventCode;
 
+    const uint16_t eventData = static_cast<uint16_t>(event.eventCode & 0x03FFU);
     if (event.instanceType == 4) {
-        const uint8_t rawLux = static_cast<uint8_t>(event.eventCode & 0xFF);
-        doc["illuminance_lux"] = utils::rawToLux(rawLux);
+        doc["illuminance_raw"] = eventData;
     } else if (event.instanceType == 3) {
-        doc["occupied"] = utils::isOccupied(static_cast<uint8_t>(event.eventCode & 0xFF));
+        if (utils::isValidOccupancyEvent(eventData)) {
+            doc["occupied"] = utils::isOccupied(eventData);
+            doc["movement"] = utils::hasMovement(eventData);
+        }
     }
 
     char payload[256];
     serializeJson(doc, payload, sizeof(payload));
-    self->m_mqtt.publish(topic, payload, 0, false);
+    m_mqtt.publish(topic, payload, 0, false);
 }
 
 void MqttBridge::bridgeTaskRunner(void* arg) {
@@ -338,7 +359,7 @@ void MqttBridge::bridgeTaskRunner(void* arg) {
 }
 
 void MqttBridge::bridgeWorkerLoop() {
-    DeviceStateChangeEvent daliEv{};
+    DaliBridgeEvent daliEv{};
     DaliRawFrame rawFrame{};
 
     while (m_running.load(std::memory_order_acquire)) {
@@ -350,14 +371,27 @@ void MqttBridge::bridgeWorkerLoop() {
         }
 
         if (xQueueReceive(m_cmdQueue, &m_currentMsg, pdMS_TO_TICKS(10)) == pdTRUE) {
-            const std::string_view topic(m_currentMsg.topic.c_str(), m_currentMsg.topic.length());
-            const std::string_view payload(m_currentMsg.payload.c_str(), m_currentMsg.payload.length());
+            const std::string_view topic(m_currentMsg.topic, m_currentMsg.topicLen);
+            const std::string_view payload(m_currentMsg.payload, m_currentMsg.payloadLen);
 
             routeIncomingCommand(topic, payload);
         }
 
         while (xQueueReceive(m_daliEventsQueue, &daliEv, 0) == pdTRUE) {
-            publishDeviceStateInternal(daliEv);
+            switch (daliEv.kind) {
+            case DaliBridgeEvent::Kind::DeviceState:
+                publishDeviceStateInternal(daliEv.deviceState);
+                break;
+            case DaliBridgeEvent::Kind::GroupState:
+                publishGroupStateInternal(daliEv.groupState);
+                break;
+            case DaliBridgeEvent::Kind::InputEvent:
+                publishInputEventInternal(daliEv.inputEvent);
+                break;
+            case DaliBridgeEvent::Kind::DeviceAttributes:
+                publishDeviceAttributesInternal(daliEv.attributes);
+                break;
+            }
         }
 
         if (m_rawMonitorQueue) {
@@ -932,7 +966,8 @@ void MqttBridge::handleConfigGetCommand() const {
     memory::JsonArenaAllocator allocator(m_bridgeArena);
     JsonDocument doc(&allocator);
 
-    ConfigJson::serialize(*m_config.get(), doc, /*maskSecrets=*/true);
+    const auto cfg = m_config.get();
+    ConfigJson::serialize(*cfg, doc, /*maskSecrets=*/true);
 
     const size_t jsonSize = measureJson(doc) + 1;
     auto outBuf = static_cast<char*>(m_bridgeArena.allocate(jsonSize));
@@ -1088,59 +1123,106 @@ void MqttBridge::handleNamesGetCommand() const {
 }
 
 void MqttBridge::handleNamesSetCommand(std::string_view payload) const {
-    std::lock_guard<std::mutex> lock(m_arenaMutex);
-    m_bridgeArena.reset();
+    char resTopic[128];
+    snprintf(resTopic, sizeof(resTopic), "%s/config/names/set/response", m_baseTopic.c_str());
+    auto publishResult = [&](const bool ok) {
+        char resPayload[64];
+        snprintf(resPayload, sizeof(resPayload), R"({"status":"%s"})", ok ? "ok" : "error");
+        m_mqtt.publish(resTopic, resPayload, 0, false);
+    };
 
-    memory::JsonArenaAllocator allocator(m_bridgeArena);
-    JsonDocument incoming(&allocator);
-    if (deserializeJson(incoming, payload.data(), payload.size()) != DeserializationError::Ok) {
-        return;
-    }
-
-    constexpr size_t NAMES_BUF_SIZE = 3072;
-    const auto currentRaw = static_cast<char*>(m_bridgeArena.allocate(NAMES_BUF_SIZE));
-    if (!currentRaw)
-        return;
-
-    strncpy(currentRaw, "{}", NAMES_BUF_SIZE);
-    {
-        const NvsHandle readNvs("dali_names", NVS_READONLY);
-        if (readNvs) {
-            size_t len = NAMES_BUF_SIZE;
-            nvs_get_str(readNvs.get(), "names_json", currentRaw, &len);
-        }
-    }
-
-    JsonDocument currentNames(&allocator);
-    deserializeJson(currentNames, currentRaw);
-
-    for (JsonPair kv : incoming.as<JsonObject>()) {
-        currentNames[kv.key()] = kv.value();
-    }
-
-    const size_t outSize = measureJson(currentNames) + 1;
-    const auto outBuf = static_cast<char*>(m_bridgeArena.allocate(outSize));
-    if (!outBuf)
-        return;
-
-    serializeJson(currentNames, outBuf, outSize);
-
-    const NvsHandle writeNvs("dali_names", NVS_READWRITE);
     esp_err_t err = ESP_FAIL;
-    if (writeNvs) {
-        nvs_set_str(writeNvs.get(), "names_json", outBuf);
-        err = nvs_commit(writeNvs.get());
+    {
+        std::lock_guard<std::mutex> lock(m_arenaMutex);
+        m_bridgeArena.reset();
+
+        memory::JsonArenaAllocator allocator(m_bridgeArena);
+        JsonDocument incoming(&allocator);
+        if (deserializeJson(incoming, payload.data(), payload.size()) != DeserializationError::Ok ||
+            !incoming.is<JsonObject>()) {
+            publishResult(false);
+            return;
+        }
+
+        constexpr size_t MAX_NAMES_SIZE = 3072;
+        JsonDocument currentNames(&allocator);
+        {
+            const NvsHandle readNvs("dali_names", NVS_READONLY);
+            if (readNvs) {
+                size_t existingLen = 0;
+                const esp_err_t sizeErr = nvs_get_str(readNvs.get(), "names_json", nullptr, &existingLen);
+                if (sizeErr == ESP_OK && existingLen > 1) {
+                    if (existingLen > MAX_NAMES_SIZE) {
+                        ESP_LOGE(TAG, "Stored names_json exceeds max size (%zu bytes)", existingLen);
+                        publishResult(false);
+                        return;
+                    }
+                    std::unique_ptr<char[]> currentRaw(new (std::nothrow) char[existingLen]);
+                    if (!currentRaw ||
+                        nvs_get_str(readNvs.get(), "names_json", currentRaw.get(), &existingLen) != ESP_OK) {
+                        ESP_LOGE(TAG, "Failed to read existing names_json from NVS");
+                        publishResult(false);
+                        return;
+                    }
+                    if (deserializeJson(currentNames, static_cast<const char*>(currentRaw.get())) !=
+                            DeserializationError::Ok ||
+                        !currentNames.is<JsonObject>()) {
+                        ESP_LOGE(TAG, "Failed to parse existing names_json");
+                        publishResult(false);
+                        return;
+                    }
+                } else if (sizeErr != ESP_ERR_NVS_NOT_FOUND && sizeErr != ESP_OK) {
+                    ESP_LOGE(TAG, "Failed to query names_json size: %s", esp_err_to_name(sizeErr));
+                    publishResult(false);
+                    return;
+                }
+            }
+        }
+
+        if (currentNames.isNull()) {
+            currentNames.to<JsonObject>();
+        }
+
+        for (JsonPair kv : incoming.as<JsonObject>()) {
+            currentNames[kv.key()] = kv.value();
+        }
+
+        if (currentNames.overflowed()) {
+            ESP_LOGE(TAG, "Arena overflow while merging device names");
+            publishResult(false);
+            return;
+        }
+
+        const size_t outSize = measureJson(currentNames) + 1;
+        if (outSize > MAX_NAMES_SIZE) {
+            ESP_LOGE(TAG, "Merged names_json exceeds max size (%zu > %zu)", outSize, MAX_NAMES_SIZE);
+            publishResult(false);
+            return;
+        }
+
+        const auto outBuf = static_cast<char*>(m_bridgeArena.allocate(outSize));
+        if (!outBuf) {
+            ESP_LOGE(TAG, "Failed to allocate output buffer (%zu bytes) for names_json", outSize);
+            publishResult(false);
+            return;
+        }
+
+        serializeJson(currentNames, outBuf, outSize);
+
+        const NvsHandle writeNvs("dali_names", NVS_READWRITE);
+        if (writeNvs) {
+            err = nvs_set_str(writeNvs.get(), "names_json", outBuf);
+            if (err == ESP_OK) {
+                err = nvs_commit(writeNvs.get());
+            }
+        }
     }
 
     if (err == ESP_OK && m_config.get()->hassDiscoveryEnabled) {
         publishHomeAssistantDiscovery();
     }
 
-    char resTopic[128];
-    snprintf(resTopic, sizeof(resTopic), "%s/config/names/set/response", m_baseTopic.c_str());
-    char resPayload[64];
-    snprintf(resPayload, sizeof(resPayload), R"({"status":"%s"})", (err == ESP_OK) ? "ok" : "error");
-    m_mqtt.publish(resTopic, resPayload, 0, false);
+    publishResult(err == ESP_OK);
 }
 
 void MqttBridge::publishBusSyncStatus(const char* status, const char* lastAction) const {
@@ -1190,30 +1272,50 @@ void MqttBridge::handleInputDeviceInitializeCommand() const {
     });
 }
 
-void MqttBridge::onDaliDeviceAttributesLoaded(const ControlGear& gear, void* ctx) {
-    const auto* self = static_cast<MqttBridge*>(ctx);
-    self->publishDeviceAttributes(gear);
+MqttBridge::DeviceAttributesEvent MqttBridge::makeDeviceAttributesEvent(const ControlGear& gear) noexcept {
+    DeviceAttributesEvent ev{};
+    ev.longAddress = gear.longAddress;
+    ev.internalAddress = gear.internalAddress;
+    ev.minLevel = gear.minLevel;
+    ev.maxLevel = gear.maxLevel;
+    ev.powerOnLevel = gear.powerOnLevel;
+    ev.systemFailureLevel = gear.systemFailureLevel;
+    ev.deviceType = gear.deviceType;
+    strncpy(ev.gtin, gear.gtin.c_str(), sizeof(ev.gtin) - 1);
+    ev.gtin[sizeof(ev.gtin) - 1] = '\0';
+    return ev;
 }
 
-void MqttBridge::publishDeviceAttributes(const ControlGear& gear) const {
-    const auto addrStr = utils::longAddressToString(gear.longAddress);
+void MqttBridge::onDaliDeviceAttributesLoaded(const ControlGear& gear, void* ctx) {
+    const auto* self = static_cast<MqttBridge*>(ctx);
+    if (self->m_daliEventsQueue) {
+        const DaliBridgeEvent qEv(makeDeviceAttributesEvent(gear));
+        xQueueSend(self->m_daliEventsQueue, &qEv, 0);
+    }
+}
+
+void MqttBridge::publishDeviceAttributesInternal(const DeviceAttributesEvent& attrs) const {
+    if (!m_mqtt.isConnected())
+        return;
+
+    const auto addrStr = utils::longAddressToString(attrs.longAddress);
 
     char topic[128];
     snprintf(topic, sizeof(topic), "%s/light/%s/attributes", m_baseTopic.c_str(), addrStr.data());
 
     JsonDocument doc;
-    doc["short_address"] = gear.internalAddress.shortAddr();
-    doc["bus"] = gear.internalAddress.bus();
-    if (gear.deviceType.has_value()) {
-        doc["device_type"] = *gear.deviceType;
+    doc["short_address"] = attrs.internalAddress.shortAddr();
+    doc["bus"] = attrs.internalAddress.bus();
+    if (attrs.deviceType.has_value()) {
+        doc["device_type"] = *attrs.deviceType;
     }
-    if (!gear.gtin.empty()) {
-        doc["gtin"] = gear.gtin.c_str();
+    if (attrs.gtin[0] != '\0') {
+        doc["gtin"] = attrs.gtin;
     }
-    doc["dev_min_level"] = gear.minLevel;
-    doc["dev_max_level"] = gear.maxLevel;
-    doc["dev_power_on_level"] = gear.powerOnLevel;
-    doc["dev_system_failure_level"] = gear.systemFailureLevel;
+    doc["dev_min_level"] = attrs.minLevel;
+    doc["dev_max_level"] = attrs.maxLevel;
+    doc["dev_power_on_level"] = attrs.powerOnLevel;
+    doc["dev_system_failure_level"] = attrs.systemFailureLevel;
 
     char payload[384];
     serializeJson(doc, payload, sizeof(payload));

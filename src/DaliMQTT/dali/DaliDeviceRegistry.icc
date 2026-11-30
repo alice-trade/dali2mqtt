@@ -42,7 +42,7 @@ inline std::optional<DaliInternalAddr> DaliDeviceRegistry::getInternalAddress(co
     const auto it = std::ranges::find_if(
         m_devices, [longAddr](const DaliDevice& dev) { return getIdentity(dev).longAddress == longAddr; });
 
-    if (it != m_devices.end()) {
+    if (it != m_devices.end() && getIdentity(*it).internalAddress.isAssigned()) {
         return getIdentity(*it).internalAddress;
     }
     return std::nullopt;

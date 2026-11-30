@@ -18,6 +18,7 @@
 #include <freertos/queue.h>
 #include <freertos/task.h>
 #include <string_view>
+#include <type_traits>
 
 namespace daliMQTT {
 
@@ -40,6 +41,35 @@ class MqttBridge {
     void publishTelemetry() const;
 
   private:
+    struct DeviceAttributesEvent {
+        DaliLongAddress_t longAddress{InvalidLongAddr};
+        DaliInternalAddr internalAddress{};
+        uint8_t minLevel{1};
+        uint8_t maxLevel{254};
+        uint8_t powerOnLevel{254};
+        uint8_t systemFailureLevel{254};
+        std::optional<uint8_t> deviceType{};
+        char gtin[17]{};
+    };
+
+    struct DaliBridgeEvent {
+        enum class Kind : uint8_t { DeviceState, GroupState, InputEvent, DeviceAttributes };
+        Kind kind{Kind::DeviceState};
+        union {
+            DeviceStateChangeEvent deviceState;
+            GroupStateChangeEvent groupState;
+            InputDeviceEvent inputEvent;
+            DeviceAttributesEvent attributes;
+        };
+
+        DaliBridgeEvent() noexcept : kind(Kind::DeviceState), deviceState{} {}
+        explicit DaliBridgeEvent(const DeviceStateChangeEvent& e) noexcept : kind(Kind::DeviceState), deviceState(e) {}
+        explicit DaliBridgeEvent(const GroupStateChangeEvent& e) noexcept : kind(Kind::GroupState), groupState(e) {}
+        explicit DaliBridgeEvent(const InputDeviceEvent& e) noexcept : kind(Kind::InputEvent), inputEvent(e) {}
+        explicit DaliBridgeEvent(const DeviceAttributesEvent& e) noexcept : kind(Kind::DeviceAttributes), attributes(e) {}
+    };
+    static_assert(std::is_trivially_copyable_v<DaliBridgeEvent>,
+                  "DaliBridgeEvent must be trivially copyable for FreeRTOS queue");
     static void onMqttConnectedBridge(void* ctx);
     static void onMqttDataReceivedBridge(const char* topic, int tLen, const char* data, int dLen, void* ctx);
 
@@ -84,11 +114,14 @@ class MqttBridge {
     void publishBusSyncStatus(const char* status, const char* lastAction = nullptr) const;
 
     static void onDaliDeviceAttributesLoaded(const ControlGear& gear, void* ctx);
-    void publishDeviceAttributes(const ControlGear& gear) const;
+    static DeviceAttributesEvent makeDeviceAttributesEvent(const ControlGear& gear) noexcept;
+    void publishDeviceAttributesInternal(const DeviceAttributesEvent& attrs) const;
 
     void publishDeviceGroups(DaliLongAddress_t longAddr, const GroupMask& groups) const;
     void publishAllDeviceGroups() const;
     void publishDeviceStateInternal(const DeviceStateChangeEvent& event) const;
+    void publishGroupStateInternal(const GroupStateChangeEvent& event) const;
+    void publishInputEventInternal(const InputDeviceEvent& event) const;
     void publishRawMonitorFrame(const DaliRawFrame& frame) const;
     MqttClient& m_mqtt;
     DaliDeviceRegistry& m_daliRegistry;
@@ -101,7 +134,7 @@ class MqttBridge {
     QueueHandle_t m_rawMonitorQueue{nullptr};
 
     mutable std::mutex m_arenaMutex{};
-    mutable memory::StaticArena<6144> m_bridgeArena{};
+    mutable memory::StaticArena<10240> m_bridgeArena{};
     mutable MqttIncomingMessage m_currentMsg{};
     mutable std::atomic<bool> m_replayInProgress{false};
     mutable std::atomic<bool> m_initialSyncPending{false};

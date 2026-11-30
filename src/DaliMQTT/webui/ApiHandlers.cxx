@@ -142,7 +142,8 @@ esp_err_t ApiHandlers::getConfig(httpd_req_t* req) {
 
     memory::JsonArenaAllocator allocator(ctx->arena);
     JsonDocument doc(&allocator);
-    ConfigJson::serialize(*ctx->config.get(), doc, true);
+    const auto cfg = ctx->config.get();
+    ConfigJson::serialize(*cfg, doc, true);
 
     const size_t neededSize = measureJson(doc) + 1;
     auto* buf = static_cast<char*>(ctx->arena.allocate(neededSize));

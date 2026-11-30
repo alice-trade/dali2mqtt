@@ -6,27 +6,34 @@
 
 #include "utils/NvsHandle.hxx"
 #include <ArduinoJson.h>
+#include <memory>
+#include <new>
 #include <string>
 
 namespace daliMQTT::utils {
 
-inline std::string getDeviceCustomName(const char* longAddrStr) {
+inline bool loadDeviceNames(JsonDocument& outDoc) {
     NvsHandle nvs("dali_names", NVS_READONLY);
     if (!nvs)
-        return "";
+        return false;
 
     size_t reqSize = 0;
     if (nvs_get_str(nvs.get(), "names_json", nullptr, &reqSize) != ESP_OK || reqSize <= 2) {
-        return "";
+        return false;
     }
 
-    auto buf = std::make_unique<char[]>(reqSize);
-    if (nvs_get_str(nvs.get(), "names_json", buf.get(), &reqSize) != ESP_OK) {
-        return "";
+    std::unique_ptr<char[]> buf(new (std::nothrow) char[reqSize]);
+    if (!buf || nvs_get_str(nvs.get(), "names_json", buf.get(), &reqSize) != ESP_OK) {
+        return false;
     }
 
+    return deserializeJson(outDoc, static_cast<const char*>(buf.get())) == DeserializationError::Ok &&
+           outDoc.is<JsonObject>();
+}
+
+inline std::string getDeviceCustomName(const char* longAddrStr) {
     JsonDocument doc;
-    if (deserializeJson(doc, buf.get()) == DeserializationError::Ok) {
+    if (loadDeviceNames(doc)) {
         if (doc[longAddrStr].is<const char*>()) {
             return doc[longAddrStr].as<const char*>();
         }
