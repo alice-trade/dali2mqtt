@@ -4,8 +4,8 @@
   -->
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue';
-import { api } from '../api';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
+import { api, setAuth, clearAuth } from '../api';
 
 interface DaliBusConfig {
   enabled: boolean;
@@ -47,6 +47,7 @@ interface OtaState {
   release_url: string;
   is_updating: boolean;
   is_checking?: boolean;
+  status?: string;
 }
 
 const props = defineProps<{
@@ -80,19 +81,24 @@ const otaInfo = ref<OtaState>({
   release_url: '',
   is_updating: false,
   is_checking: false,
+  status: 'idle',
 });
 
 const daliPollSeconds = ref(200.0);
+const loadedHttpUser = ref('');
 const loading = ref(true);
 const message = ref('');
 const isError = ref(false);
 
 const otaChecking = ref(false);
 const otaUpdating = ref(false);
+const otaError = ref(false);
 const otaStatusText = ref('');
 const customOtaUrl = ref('');
 let otaProgressTimer: ReturnType<typeof setInterval> | undefined;
 let otaCheckTimer: ReturnType<typeof setInterval> | undefined;
+let otaReconnectTimer: ReturnType<typeof setInterval> | undefined;
+let rebootDelayTimer: ReturnType<typeof setTimeout> | undefined;
 
 const tabs = [
   { id: 'wifi', label: 'WiFi', icon: '📡' },
@@ -103,10 +109,15 @@ const tabs = [
 ];
 const activeTab = ref(tabs[0].id);
 const networkType = ref('Wi-Fi');
+const visibleTabs = computed(() =>
+  networkType.value === 'Ethernet' ? tabs.filter(t => t.id !== 'wifi') : tabs
+);
 
-const loadConfig = async () => {
+const loadConfig = async (preserveMessage: boolean = false) => {
   loading.value = true;
-  message.value = '';
+  if (!preserveMessage) {
+    message.value = '';
+  }
   try {
     const [cfgRes, infoRes] = await Promise.all([api.getConfig(), api.getInfo()]);
     config.value = cfgRes.data;
@@ -114,7 +125,11 @@ const loadConfig = async () => {
     config.value.mqtt_pass = '';
     config.value.http_pass = '';
     config.value.mqtt_ca_cert = '';
+    loadedHttpUser.value = cfgRes.data.http_user || '';
     networkType.value = infoRes.data.network_type || 'Wi-Fi';
+    if (networkType.value === 'Ethernet' && activeTab.value === 'wifi') {
+      activeTab.value = 'mqtt';
+    }
     if (config.value.dali_poll_interval_ms) {
       daliPollSeconds.value = config.value.dali_poll_interval_ms / 1000.0;
     }
@@ -145,6 +160,7 @@ const handleCheckOta = async () => {
     otaCheckTimer = undefined;
   }
   otaChecking.value = true;
+  otaError.value = false;
   otaStatusText.value = 'Checking for updates...';
   try {
     await api.checkOta();
@@ -163,6 +179,7 @@ const handleCheckOta = async () => {
             otaCheckTimer = undefined;
           }
           otaChecking.value = false;
+          otaError.value = stillChecking;
           otaStatusText.value = stillChecking
             ? 'Update check timed out. Please try again.'
             : otaInfo.value.update_available
@@ -179,6 +196,7 @@ const handleCheckOta = async () => {
     }, 1500);
   } catch (e) {
     otaChecking.value = false;
+    otaError.value = true;
     otaStatusText.value = 'Failed to request update check.';
   }
 };
@@ -192,6 +210,7 @@ const handleStartOta = async (useCustomUrl: boolean = false) => {
   }
 
   otaUpdating.value = true;
+  otaError.value = false;
   otaStatusText.value = 'Initiating download and flash procedure...';
 
   try {
@@ -199,6 +218,7 @@ const handleStartOta = async (useCustomUrl: boolean = false) => {
     startOtaPolling();
   } catch (e) {
     otaUpdating.value = false;
+    otaError.value = true;
     otaStatusText.value = 'Failed to start firmware update. Check URL and connectivity.';
   }
 };
@@ -206,6 +226,7 @@ const handleStartOta = async (useCustomUrl: boolean = false) => {
 const startOtaPolling = () => {
   if (otaProgressTimer) clearInterval(otaProgressTimer);
   otaUpdating.value = true;
+  otaError.value = false;
   let offlineStrikes = 0;
 
   otaProgressTimer = setInterval(async () => {
@@ -214,13 +235,27 @@ const startOtaPolling = () => {
       if (res.data.ota) {
         otaInfo.value = res.data.ota;
       }
-      if (otaInfo.value.is_updating) {
+      const status = otaInfo.value.status;
+      if (otaInfo.value.is_updating || status === 'in_progress' || status === 'verifying') {
         otaStatusText.value = 'Writing firmware & WebUI filesystem to flash...';
+      } else if (status === 'failed') {
+        clearInterval(otaProgressTimer);
+        otaProgressTimer = undefined;
+        otaUpdating.value = false;
+        otaError.value = true;
+        otaStatusText.value = 'Firmware update failed. Check URL, TLS certificate, and connectivity.';
+      } else if (status === 'success') {
+        clearInterval(otaProgressTimer);
+        otaProgressTimer = undefined;
+        otaError.value = false;
+        otaStatusText.value = 'Update finalized successfully! Device is rebooting...';
+        waitForDeviceReboot();
       } else {
         clearInterval(otaProgressTimer);
         otaProgressTimer = undefined;
-        otaStatusText.value = 'Update finalized successfully! Device is rebooting...';
-        waitForDeviceReboot();
+        otaUpdating.value = false;
+        otaError.value = true;
+        otaStatusText.value = `Update did not complete (status: ${status || 'unknown'}).`;
       }
     } catch {
       offlineStrikes++;
@@ -233,14 +268,30 @@ const startOtaPolling = () => {
 };
 
 const waitForDeviceReboot = () => {
-  if (otaProgressTimer) clearInterval(otaProgressTimer);
-  const reconnectInterval = setInterval(async () => {
+  if (otaProgressTimer) {
+    clearInterval(otaProgressTimer);
+    otaProgressTimer = undefined;
+  }
+  if (otaReconnectTimer) {
+    clearInterval(otaReconnectTimer);
+  }
+  otaReconnectTimer = setInterval(async () => {
     try {
       await api.getInfo();
-      clearInterval(reconnectInterval);
+      if (otaReconnectTimer) {
+        clearInterval(otaReconnectTimer);
+        otaReconnectTimer = undefined;
+      }
       otaStatusText.value = 'Device is online! Reloading interface...';
       setTimeout(() => window.location.reload(), 1500);
-    } catch {
+    } catch (e: any) {
+      if (e?.response?.status === 401) {
+        if (otaReconnectTimer) {
+          clearInterval(otaReconnectTimer);
+          otaReconnectTimer = undefined;
+        }
+        window.location.reload();
+      }
     }
   }, 3000);
 };
@@ -316,9 +367,38 @@ const saveConfig = async () => {
   }
   try {
     const response = await api.saveConfig(payload);
-    message.value = response.data.message || 'Settings saved successfully!';
+    const savedMsg = response.data.message || 'Settings saved successfully!';
+    const willReboot = Boolean(response.data.reboot);
+    const userChanged = payload.http_user !== loadedHttpUser.value;
+    const passChanged = Boolean(payload.http_pass);
+
+    if (passChanged) {
+      const newToken = setAuth(payload.http_user, payload.http_pass!);
+      localStorage.setItem('auth', newToken);
+    } else if (userChanged) {
+      clearAuth();
+      localStorage.removeItem('auth');
+    }
+
+    message.value = savedMsg;
     isError.value = false;
-    await loadConfig();
+
+    if (willReboot) {
+      if (props.isProvisioning) {
+        message.value = 'Settings saved. Device is restarting and connecting to your network...';
+      } else {
+        rebootDelayTimer = setTimeout(() => waitForDeviceReboot(), 2000);
+      }
+      return;
+    }
+
+    if (userChanged && !passChanged) {
+      message.value = 'Settings saved. Please log in with your new username...';
+      rebootDelayTimer = setTimeout(() => window.location.reload(), 1200);
+      return;
+    }
+
+    await loadConfig(true);
   } catch (e) {
     message.value = 'Failed to save configuration.';
     isError.value = true;
@@ -327,10 +407,12 @@ const saveConfig = async () => {
   }
 };
 
-onMounted(loadConfig);
+onMounted(() => loadConfig());
 onUnmounted(() => {
   if (otaProgressTimer) clearInterval(otaProgressTimer);
   if (otaCheckTimer) clearInterval(otaCheckTimer);
+  if (otaReconnectTimer) clearInterval(otaReconnectTimer);
+  if (rebootDelayTimer) clearTimeout(rebootDelayTimer);
 });
 </script>
 
@@ -340,7 +422,7 @@ onUnmounted(() => {
       <h3 v-if="isProvisioning" style="margin-bottom: 0;">Initial Configuration</h3>
       <h3 v-else style="margin-bottom: 0;">System Settings</h3>
       <p v-if="isProvisioning" style="color: var(--pico-muted-color); font-size: 0.9em; margin-top: 0.5rem; margin-bottom: 0;">
-        Please configure your device's WiFi and MQTT settings to complete the initial setup.
+        Please configure your device's {{ networkType === 'Ethernet' ? 'MQTT and System' : 'WiFi and MQTT' }} settings to complete the initial setup.
       </p>
     </header>
 
@@ -351,7 +433,7 @@ onUnmounted(() => {
         <aside class="settings-sidebar">
           <nav>
             <ul>
-              <li v-for="tab in tabs" :key="tab.id">
+              <li v-for="tab in visibleTabs" :key="tab.id">
                 <a href="#"
                    @click.prevent="activeTab = tab.id"
                    :class="{ active: activeTab === tab.id }">
@@ -367,7 +449,7 @@ onUnmounted(() => {
         <div class="settings-content">
 
           <!-- WiFi -->
-          <section v-show="activeTab === 'wifi'">
+          <section v-if="networkType !== 'Ethernet'" v-show="activeTab === 'wifi'">
             <h4 class="section-title">WiFi Settings</h4>
 
             <label for="ssid">SSID <span class="required">*</span></label>
@@ -545,7 +627,7 @@ onUnmounted(() => {
                 </div>
 
                 <div v-if="otaStatusText" class="ota-status-info">
-                  <span>{{ otaStatusText }}</span>
+                  <span :class="{ 'error-msg': otaError }">{{ otaStatusText }}</span>
                   <a v-if="otaInfo.release_url" :href="otaInfo.release_url" target="_blank" rel="noopener noreferrer" class="release-link">
                     Release Notes ↗
                   </a>

@@ -26,7 +26,8 @@ struct __attribute__((packed)) AddressMapBlobItem {
     DaliLongAddress_t longAddress{0};
     uint16_t internalAddress{0};
     uint8_t deviceType{0xFF};
-    char gtin[16]{0};
+    char gtin[15]{0};
+    uint8_t rgbChannels{0};
     bool isInput{false};
     bool supportsRgb{false};
     bool supportsTc{false};
@@ -43,6 +44,7 @@ struct DaliGroupState {
     uint8_t lastLevel{254};
     std::optional<uint16_t> colorTemp;
     std::optional<DaliRGB> rgb;
+    DaliColorMode colorMode{DaliColorMode::Unknown};
 };
 
 struct StaticMetadata {
@@ -101,6 +103,7 @@ class DaliDeviceRegistry {
     esp_err_t refreshGroupAssignmentsFromBus();
     [[nodiscard]] inline DaliGroupState getGroupState(uint8_t busId, uint8_t groupId) const;
     [[nodiscard]] inline GroupAssignments getGroupAssignments() const;
+    template <typename Fn> void forEachGroupAssignment(Fn&& fn) const;
 
     void processSnifferFrame(const DaliRawFrame& frame);
     void processInputDeviceFrame(const DaliRawFrame& frame) const;
@@ -115,7 +118,8 @@ class DaliDeviceRegistry {
 
     [[nodiscard]] inline size_t getDeviceCount() const noexcept;
     [[nodiscard]] inline std::optional<DaliDevice> getDeviceAt(size_t index) const noexcept;
-    void getGroupColorCapabilities(uint8_t busId, uint8_t groupId, bool& supportsTc, bool& supportsRgb) const;
+    void getGroupColorCapabilities(uint8_t busId, uint8_t groupId, bool& supportsTc, bool& supportsRgb,
+                                   bool& supportsRgbw) const;
     [[nodiscard]] inline std::optional<DaliInternalAddr> getInternalAddress(DaliLongAddress_t longAddr) const;
     [[nodiscard]] inline std::optional<DaliLongAddress_t> getLongAddress(DaliInternalAddr internalAddr,
                                                                          bool isInput = false) const;

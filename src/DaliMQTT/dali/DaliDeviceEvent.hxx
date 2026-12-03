@@ -19,6 +19,7 @@ struct DeviceStateChangeEvent {
     bool available{true};
     std::optional<uint16_t> colorTemp;
     std::optional<DaliRGB> rgb;
+    DaliColorMode colorMode{DaliColorMode::Unknown};
 };
 
 using DeviceStateCallback = void (*)(const DeviceStateChangeEvent& event, void* userCtx);

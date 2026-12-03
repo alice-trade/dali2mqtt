@@ -4,6 +4,7 @@
 #include "mqtt/HomeAssistantDiscovery.hxx"
 #include "utils/DaliLongAddrConversions.hxx"
 #include "utils/DaliNamingUtils.hxx"
+#include "utils/JsonArenaAllocator.hxx"
 #include <ArduinoJson.h>
 #include <esp_log.h>
 
@@ -20,19 +21,24 @@ void HomeAssistantDiscovery::publishAll(const ConfigStructure& config) const {
 
     ESP_LOGI(TAG, "Publishing Home Assistant MQTT Discovery (Prefix: %s)...", config.hassDiscoveryPrefix.c_str());
 
-    JsonDocument namesDoc;
-    if (!utils::loadDeviceNames(namesDoc)) {
-        namesDoc.to<JsonObject>();
-    }
-    const JsonObjectConst namesObj = namesDoc.as<JsonObjectConst>();
+    {
+        std::lock_guard<std::mutex> namesLock(m_namesMutex);
+        m_namesArena.reset();
+        memory::JsonArenaAllocator namesAllocator(m_namesArena);
+        JsonDocument namesDoc(&namesAllocator);
+        if (!utils::loadDeviceNames(namesDoc, m_namesArena)) {
+            namesDoc.to<JsonObject>();
+        }
+        const JsonObjectConst namesObj = namesDoc.as<JsonObjectConst>();
 
-    const size_t devCount = m_registry.getDeviceCount();
-    for (size_t i = 0; i < devCount; ++i) {
-        const auto devOpt = m_registry.getDeviceAt(i);
-        if (!devOpt)
-            break;
-        if (const auto* gear = etl::get_if<ControlGear>(&(*devOpt))) {
-            publishLight(*gear, config, &namesObj);
+        const size_t devCount = m_registry.getDeviceCount();
+        for (size_t i = 0; i < devCount; ++i) {
+            const auto devOpt = m_registry.getDeviceAt(i);
+            if (!devOpt)
+                break;
+            if (const auto* gear = etl::get_if<ControlGear>(&(*devOpt))) {
+                publishLight(*gear, config, &namesObj);
+            }
         }
     }
 
@@ -61,23 +67,22 @@ void HomeAssistantDiscovery::publishLight(const ControlGear& gear, const ConfigS
     char stateTopic[128];
     snprintf(stateTopic, sizeof(stateTopic), "%s/light/%s/state", config.mqttBaseTopic.c_str(), addrStr.data());
 
-    char nameBuf[96];
-    const char* resolvedName = nullptr;
-    std::string fallbackName;
+    char nameBuf[96]{};
+    bool hasCustomName = false;
     if (customNames != nullptr) {
         if ((*customNames)[addrStr.data()].is<const char*>()) {
-            resolvedName = (*customNames)[addrStr.data()].as<const char*>();
+            const char* resolvedName = (*customNames)[addrStr.data()].as<const char*>();
+            if (resolvedName && resolvedName[0] != '\0') {
+                snprintf(nameBuf, sizeof(nameBuf), "%s", resolvedName);
+                hasCustomName = true;
+            }
         }
     } else {
-        fallbackName = utils::getDeviceCustomName(addrStr.data());
-        if (!fallbackName.empty()) {
-            resolvedName = fallbackName.c_str();
-        }
+        std::lock_guard<std::mutex> lock(m_namesMutex);
+        hasCustomName = utils::getDeviceCustomName(addrStr.data(), nameBuf, sizeof(nameBuf), m_namesArena);
     }
 
-    if (resolvedName && resolvedName[0] != '\0') {
-        snprintf(nameBuf, sizeof(nameBuf), "%s", resolvedName);
-    } else {
+    if (!hasCustomName) {
         snprintf(nameBuf, sizeof(nameBuf), "DALI Light %s (B%d:SA%d)", addrStr.data(), busId, shortAddr);
     }
 
@@ -183,7 +188,8 @@ void HomeAssistantDiscovery::publishGroup(const uint8_t busId, const uint8_t gro
 
     bool groupSupportsTc = false;
     bool groupSupportsRgb = false;
-    m_registry.getGroupColorCapabilities(busId, groupId, groupSupportsTc, groupSupportsRgb);
+    bool groupSupportsRgbw = false;
+    m_registry.getGroupColorCapabilities(busId, groupId, groupSupportsTc, groupSupportsRgb, groupSupportsRgbw);
 
     if (groupSupportsTc || groupSupportsRgb) {
         const auto modes = doc["supported_color_modes"].to<JsonArray>();
@@ -193,7 +199,7 @@ void HomeAssistantDiscovery::publishGroup(const uint8_t busId, const uint8_t gro
             doc["max_mireds"] = 500;
         }
         if (groupSupportsRgb) {
-            modes.add("rgb");
+            modes.add(groupSupportsRgbw ? "rgbw" : "rgb");
         }
     }
 

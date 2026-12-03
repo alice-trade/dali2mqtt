@@ -18,6 +18,53 @@ namespace daliMQTT {
 
 static constexpr char TAG[] = "MqttBridge";
 
+namespace {
+
+constexpr const char* colorModeToString(const DaliColorMode mode) noexcept {
+    switch (mode) {
+    case DaliColorMode::Tc:
+        return "color_temp";
+    case DaliColorMode::Rgb:
+        return "rgb";
+    case DaliColorMode::Rgbw:
+        return "rgbw";
+    default:
+        return nullptr;
+    }
+}
+
+void appendColorState(JsonDocument& doc, const DaliColorMode mode, const std::optional<uint16_t>& colorTemp,
+                      const std::optional<DaliRGB>& rgb) {
+    if (const char* cm = colorModeToString(mode)) {
+        doc["color_mode"] = cm;
+    }
+
+    if (mode == DaliColorMode::Tc && colorTemp.has_value()) {
+        doc["color_temp"] = *colorTemp;
+    } else if ((mode == DaliColorMode::Rgb || mode == DaliColorMode::Rgbw) && rgb.has_value()) {
+        const auto c = doc["color"].to<JsonObject>();
+        c["r"] = rgb->r;
+        c["g"] = rgb->g;
+        c["b"] = rgb->b;
+        if (mode == DaliColorMode::Rgbw) {
+            c["w"] = rgb->w.value_or(0);
+        }
+    } else if (mode == DaliColorMode::Unknown) {
+        if (colorTemp.has_value())
+            doc["color_temp"] = *colorTemp;
+        if (rgb.has_value()) {
+            const auto c = doc["color"].to<JsonObject>();
+            c["r"] = rgb->r;
+            c["g"] = rgb->g;
+            c["b"] = rgb->b;
+            if (rgb->w.has_value())
+                c["w"] = *rgb->w;
+        }
+    }
+}
+
+} // namespace
+
 MqttBridge::MqttBridge(MqttClient& mqtt, DaliDeviceRegistry& daliRegistry, DaliBusEngine& daliBus, ConfigStore& config,
                        OtaService& ota, const NetworkPlatform& network)
     : m_mqtt(mqtt), m_daliRegistry(daliRegistry), m_daliBus(daliBus), m_config(config), m_ota(ota), m_network(network),
@@ -205,16 +252,9 @@ void MqttBridge::publishDeviceStateInternal(const DeviceStateChangeEvent& event)
     doc["lamp_failure"] = (event.statusByte & 0x02) != 0;
     doc["gear_failure"] = (event.statusByte & 0x01) != 0;
 
-    if (event.colorTemp.has_value())
-        doc["color_temp"] = *event.colorTemp;
-    if (event.rgb.has_value()) {
-        const auto c = doc["color"].to<JsonObject>();
-        c["r"] = event.rgb->r;
-        c["g"] = event.rgb->g;
-        c["b"] = event.rgb->b;
-    }
+    appendColorState(doc, event.colorMode, event.colorTemp, event.rgb);
 
-    char payload[256];
+    char payload[320];
     serializeJson(doc, payload, sizeof(payload));
     m_mqtt.publish(topic, payload, 0, false);
 }
@@ -238,16 +278,9 @@ void MqttBridge::publishGroupStateInternal(const GroupStateChangeEvent& event) c
     doc["state"] = (event.level > 0) ? "ON" : "OFF";
     doc["brightness"] = event.level;
 
-    if (event.colorTemp.has_value())
-        doc["color_temp"] = *event.colorTemp;
-    if (event.rgb.has_value()) {
-        const auto c = doc["color"].to<JsonObject>();
-        c["r"] = event.rgb->r;
-        c["g"] = event.rgb->g;
-        c["b"] = event.rgb->b;
-    }
+    appendColorState(doc, event.colorMode, event.colorTemp, event.rgb);
 
-    char payload[256];
+    char payload[320];
     serializeJson(doc, payload, sizeof(payload));
     m_mqtt.publish(topic, payload, 0, false);
 }
@@ -276,6 +309,7 @@ void MqttBridge::replayAllCachedStates() const {
             if (gear->color.has_value()) {
                 ev.colorTemp = gear->color->currentTc;
                 ev.rgb = gear->color->currentRgb;
+                ev.colorMode = gear->color->activeMode;
             }
             publishDeviceStateInternal(ev);
             if (gear->staticDataLoaded) {
@@ -292,7 +326,8 @@ void MqttBridge::replayAllCachedStates() const {
                                      .groupId = g,
                                      .level = gState.currentLevel,
                                      .colorTemp = gState.colorTemp,
-                                     .rgb = gState.rgb};
+                                     .rgb = gState.rgb,
+                                     .colorMode = gState.colorMode};
             publishGroupStateInternal(ev);
 
             vTaskDelay(pdMS_TO_TICKS(2));
@@ -313,19 +348,40 @@ void MqttBridge::onDaliInputEvent(const InputDeviceEvent& event, void* ctx) {
 void MqttBridge::publishInputEventInternal(const InputDeviceEvent& event) const {
     if (!m_mqtt.isConnected())
         return;
-    auto typeStr = "short";
-    char addrStr[16];
 
-    if (event.addressType == InputAddressType::Short) {
+    const char* typeStr = nullptr;
+    char addrStr[24]{};
+
+    switch (event.addressType) {
+    case InputAddressType::Short:
         if (event.longAddress != InvalidLongAddr) {
             typeStr = "long";
-            auto la = utils::longAddressToString(event.longAddress);
+            const auto la = utils::longAddressToString(event.longAddress);
             snprintf(addrStr, sizeof(addrStr), "%s", la.data());
         } else {
-            snprintf(addrStr, sizeof(addrStr), "%d", event.shortAddress);
+            typeStr = "short";
+            snprintf(addrStr, sizeof(addrStr), "%u", static_cast<unsigned>(event.shortAddress));
         }
-    } else {
-        snprintf(addrStr, sizeof(addrStr), "%d", event.shortAddress);
+        break;
+
+    case InputAddressType::Group:
+        typeStr = "group";
+        snprintf(addrStr, sizeof(addrStr), "%u", static_cast<unsigned>(event.shortAddress));
+        break;
+
+    case InputAddressType::InstanceGroup:
+        typeStr = "instance_group";
+        snprintf(addrStr, sizeof(addrStr), "%u", static_cast<unsigned>(event.shortAddress));
+        break;
+
+    case InputAddressType::Instance:
+        typeStr = "instance";
+        snprintf(addrStr, sizeof(addrStr), "%u/%u", static_cast<unsigned>(event.instanceType),
+                 static_cast<unsigned>(event.instanceNumber));
+        break;
+
+    default:
+        return;
     }
 
     char topic[128];
@@ -334,7 +390,23 @@ void MqttBridge::publishInputEventInternal(const InputDeviceEvent& event) const 
     JsonDocument doc;
     doc["type"] = "event";
     doc["bus"] = event.busId;
-    doc["address"] = event.shortAddress;
+    doc["address_type"] = typeStr;
+
+    switch (event.addressType) {
+    case InputAddressType::Short:
+        doc["address"] = event.shortAddress;
+        break;
+    case InputAddressType::Group:
+        doc["group"] = event.shortAddress;
+        break;
+    case InputAddressType::InstanceGroup:
+        doc["instance_group"] = event.shortAddress;
+        break;
+    case InputAddressType::Instance:
+    default:
+        break;
+    }
+
     doc["instance"] = event.instanceNumber;
     doc["instance_type"] = event.instanceType;
     doc["event_code"] = event.eventCode;
@@ -468,7 +540,7 @@ void MqttBridge::startAsyncBusOperation(const DaliOperationStatus opStatus, cons
     if (startStatus) {
         publishBusSyncStatus(startStatus);
     }
-    if (xTaskCreate(runner, taskName, 4096, const_cast<MqttBridge*>(this), 4, nullptr) != pdPASS) {
+    if (xTaskCreate(runner, taskName, 6144, const_cast<MqttBridge*>(this), 4, nullptr) != pdPASS) {
         m_daliRegistry.endOperation();
     }
 }
@@ -816,10 +888,13 @@ void MqttBridge::handleLightCommand(std::string_view targetPath, std::string_vie
 }
 
 void MqttBridge::handleGroupConfigGetCommand() const {
-    const auto assignments = m_daliRegistry.getGroupAssignments();
+    std::lock_guard<std::mutex> lock(m_arenaMutex);
+    m_bridgeArena.reset();
 
-    JsonDocument doc;
-    for (const auto& [longAddr, groups] : assignments) {
+    memory::JsonArenaAllocator allocator(m_bridgeArena);
+    JsonDocument doc(&allocator);
+
+    m_daliRegistry.forEachGroupAssignment([&](const DaliLongAddress_t longAddr, const GroupMask& groups) {
         const auto laStr = utils::longAddressToString(longAddr);
         auto grpArr = doc[laStr.data()].to<JsonArray>();
         for (int i = 0; i < 16; ++i) {
@@ -827,13 +902,25 @@ void MqttBridge::handleGroupConfigGetCommand() const {
                 grpArr.add(i);
             }
         }
+    });
+
+    if (doc.overflowed()) {
+        ESP_LOGE(TAG, "Arena overflow while serializing group assignments");
+        return;
     }
+
+    const size_t jsonSize = measureJson(doc) + 1;
+    auto* outBuf = static_cast<char*>(m_bridgeArena.allocate(jsonSize));
+    if (!outBuf) {
+        ESP_LOGE(TAG, "Failed to allocate %zu bytes for group config response in Arena", jsonSize);
+        return;
+    }
+
+    serializeJson(doc, outBuf, jsonSize);
 
     char resTopic[128];
     snprintf(resTopic, sizeof(resTopic), "%s/config/group/get/response", m_baseTopic.c_str());
-    char resBuf[1024];
-    serializeJson(doc, resBuf, sizeof(resBuf));
-    m_mqtt.publish(resTopic, resBuf, 0, false);
+    m_mqtt.publish(resTopic, outBuf, 0, false);
 }
 
 void MqttBridge::handleGroupRefreshCommand() const {
@@ -1024,19 +1111,27 @@ void MqttBridge::handleConfigSetCommand(std::string_view payload) const {
 }
 
 void MqttBridge::handleSceneConfigGetCommand(std::string_view payload) const {
-    JsonDocument reqDoc;
-    if (deserializeJson(reqDoc, payload.data(), payload.size()) != DeserializationError::Ok)
-        return;
+    uint8_t sceneId = 0;
+    uint8_t busId = 0;
+    {
+        JsonDocument reqDoc;
+        if (deserializeJson(reqDoc, payload.data(), payload.size()) != DeserializationError::Ok)
+            return;
 
-    if (!reqDoc["scene"].is<int>())
-        return;
+        if (!reqDoc["scene"].is<int>())
+            return;
 
-    const uint8_t sceneId = reqDoc["scene"].as<uint8_t>();
-    const uint8_t busId = reqDoc["bus"].is<int>() ? reqDoc["bus"].as<uint8_t>() : 0;
+        sceneId = reqDoc["scene"].as<uint8_t>();
+        busId = reqDoc["bus"].is<int>() ? reqDoc["bus"].as<uint8_t>() : 0;
+    }
 
     const auto levels = m_daliRegistry.querySceneLevels(busId, sceneId);
 
-    JsonDocument respDoc;
+    std::lock_guard<std::mutex> lock(m_arenaMutex);
+    m_bridgeArena.reset();
+
+    memory::JsonArenaAllocator allocator(m_bridgeArena);
+    JsonDocument respDoc(&allocator);
     respDoc["bus"] = busId;
     respDoc["scene"] = sceneId;
     const auto lObj = respDoc["levels"].to<JsonObject>();
@@ -1050,11 +1145,23 @@ void MqttBridge::handleSceneConfigGetCommand(std::string_view payload) const {
         }
     }
 
+    if (respDoc.overflowed()) {
+        ESP_LOGE(TAG, "Arena overflow while serializing scene levels");
+        return;
+    }
+
+    const size_t jsonSize = measureJson(respDoc) + 1;
+    auto* outBuf = static_cast<char*>(m_bridgeArena.allocate(jsonSize));
+    if (!outBuf) {
+        ESP_LOGE(TAG, "Failed to allocate %zu bytes for scene config response in Arena", jsonSize);
+        return;
+    }
+
+    serializeJson(respDoc, outBuf, jsonSize);
+
     char resTopic[128];
     snprintf(resTopic, sizeof(resTopic), "%s/config/scene/get/response", m_baseTopic.c_str());
-    char resBuf[1024];
-    serializeJson(respDoc, resBuf, sizeof(resBuf));
-    m_mqtt.publish(resTopic, resBuf, 0, false);
+    m_mqtt.publish(resTopic, outBuf, 0, false);
 }
 
 void MqttBridge::handleSceneConfigSetCommand(std::string_view payload) const {
@@ -1157,15 +1264,14 @@ void MqttBridge::handleNamesSetCommand(std::string_view payload) const {
                         publishResult(false);
                         return;
                     }
-                    std::unique_ptr<char[]> currentRaw(new (std::nothrow) char[existingLen]);
+                    auto* currentRaw = static_cast<char*>(m_bridgeArena.allocate(existingLen));
                     if (!currentRaw ||
-                        nvs_get_str(readNvs.get(), "names_json", currentRaw.get(), &existingLen) != ESP_OK) {
+                        nvs_get_str(readNvs.get(), "names_json", currentRaw, &existingLen) != ESP_OK) {
                         ESP_LOGE(TAG, "Failed to read existing names_json from NVS");
                         publishResult(false);
                         return;
                     }
-                    if (deserializeJson(currentNames, static_cast<const char*>(currentRaw.get())) !=
-                            DeserializationError::Ok ||
+                    if (deserializeJson(currentNames, currentRaw) != DeserializationError::Ok ||
                         !currentNames.is<JsonObject>()) {
                         ESP_LOGE(TAG, "Failed to parse existing names_json");
                         publishResult(false);

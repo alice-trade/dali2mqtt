@@ -66,6 +66,7 @@ void DaliDeviceRegistry::notifyDeviceChange(const ControlGear& gear) const {
     if (gear.color.has_value()) {
         ev.colorTemp = gear.color->currentTc;
         ev.rgb = gear.color->currentRgb;
+        ev.colorMode = gear.color->activeMode;
     }
     m_deviceStateCb(ev, m_deviceStateCtx);
 }
@@ -104,7 +105,8 @@ void DaliDeviceRegistry::notifyGroupChange(const uint8_t busId, const uint8_t gr
                                    .groupId = groupId,
                                    .level = state.currentLevel,
                                    .colorTemp = state.colorTemp,
-                                   .rgb = state.rgb};
+                                   .rgb = state.rgb,
+                                   .colorMode = state.colorMode};
     m_groupStateCb(ev, m_groupStateCtx);
 }
 
@@ -140,13 +142,18 @@ void DaliDeviceRegistry::processSnifferFrame(const DaliRawFrame& frame) {
     if (targetGroup.has_value()) {
         const uint8_t gid = *targetGroup;
         DaliGroupState updatedState;
+        bool shouldNotifyGroup = true;
         {
             std::lock_guard<std::mutex> lock(m_registryMutex);
             auto& gState = m_groupStates[busId][gid];
             if (!isCommand) {
-                gState.currentLevel = dataByte;
-                if (dataByte > 0)
-                    gState.lastLevel = dataByte;
+                if (dataByte == 255) {
+                    shouldNotifyGroup = false;
+                } else {
+                    gState.currentLevel = dataByte;
+                    if (dataByte > 0)
+                        gState.lastLevel = dataByte;
+                }
             } else {
                 const auto op = static_cast<OpCode>(dataByte);
                 constexpr uint8_t STEP_SIZE = 10;
@@ -206,7 +213,9 @@ void DaliDeviceRegistry::processSnifferFrame(const DaliRawFrame& frame) {
             }
             updatedState = gState;
         }
-        notifyGroupChange(busId, gid, updatedState);
+        if (shouldNotifyGroup) {
+            notifyGroupChange(busId, gid, updatedState);
+        }
     }
 
     {
@@ -234,10 +243,14 @@ void DaliDeviceRegistry::processSnifferFrame(const DaliRawFrame& frame) {
 
             bool notify = false;
             if (!isCommand) {
-                gear->currentLevel = dataByte;
-                if (dataByte > 0)
-                    gear->lastLevel = dataByte;
-                notify = true;
+                if (dataByte == 255) {
+                    requestSync(gear->internalAddress, 150);
+                } else {
+                    gear->currentLevel = dataByte;
+                    if (dataByte > 0)
+                        gear->lastLevel = dataByte;
+                    notify = true;
+                }
             } else {
                 const auto op = static_cast<OpCode>(dataByte);
                 if (op == OpCode::Off) {
@@ -288,6 +301,7 @@ void DaliDeviceRegistry::processSnifferFrame(const DaliRawFrame& frame) {
                 if (gear->color.has_value()) {
                     ev.colorTemp = gear->color->currentTc;
                     ev.rgb = gear->color->currentRgb;
+                    ev.colorMode = gear->color->activeMode;
                 }
                 m_snifferEventsScratchpad.push_back(ev);
             }
@@ -355,7 +369,8 @@ esp_err_t DaliDeviceRegistry::setBrightness(const DaliLongAddress_t longAddr, co
     if (!intAddrOpt)
         return ESP_ERR_NOT_FOUND;
 
-    const esp_err_t err = m_bus.sendDAPC(DaliAddressType::Short, intAddrOpt->shortAddr(), level);
+    const uint8_t safeLevel = std::min<uint8_t>(level, 254);
+    const esp_err_t err = m_bus.sendDAPC(DaliAddressType::Short, intAddrOpt->shortAddr(), safeLevel);
     if (err == ESP_OK) {
         ControlGear copyGear;
         bool found = false;
@@ -364,9 +379,9 @@ esp_err_t DaliDeviceRegistry::setBrightness(const DaliLongAddress_t longAddr, co
             for (auto& dev : m_devices) {
                 if (getIdentity(dev).longAddress == longAddr) {
                     if (auto* gear = etl::get_if<ControlGear>(&dev)) {
-                        gear->currentLevel = level;
-                        if (level > 0)
-                            gear->lastLevel = level;
+                        gear->currentLevel = safeLevel;
+                        if (safeLevel > 0)
+                            gear->lastLevel = safeLevel;
                         copyGear = *gear;
                         found = true;
                     }
@@ -417,7 +432,8 @@ esp_err_t DaliDeviceRegistry::setPower(const DaliLongAddress_t longAddr, const b
 
         if (it != m_devices.end()) {
             if (const auto* gear = etl::get_if<ControlGear>(&(*it))) {
-                restoreLevel = (gear->lastLevel > 0) ? gear->lastLevel : gear->maxLevel;
+                const uint8_t fallback = std::clamp<uint8_t>(gear->maxLevel, 1, 254);
+                restoreLevel = (gear->lastLevel > 0 && gear->lastLevel <= 254) ? gear->lastLevel : fallback;
             }
         }
     }
@@ -551,8 +567,9 @@ esp_err_t DaliDeviceRegistry::setColor(const DaliLongAddress_t longAddr, const u
                 if (auto* gear = etl::get_if<ControlGear>(&dev)) {
                     if (!gear->color.has_value())
                         gear->color = ColorFeatures();
-                    gear->color->currentRgb = DaliRGB{r, g, b};
-                    gear->color->activeMode = DaliColorMode::Rgb;
+                    gear->color->currentRgb = DaliRGB{r, g, b, w};
+                    gear->color->activeMode =
+                        (gear->color->rgbChannels >= 4) || (gear->color->rgbChannels == 0 && w.has_value()) ? DaliColorMode::Rgbw : DaliColorMode::Rgb;
                     copyGear = *gear;
                     found = true;
                 }
@@ -579,6 +596,7 @@ esp_err_t DaliDeviceRegistry::setGroupColorTemp(const uint8_t busId, const uint8
     {
         std::lock_guard<std::mutex> lock(m_registryMutex);
         m_groupStates[busId][groupId].colorTemp = mireds;
+        m_groupStates[busId][groupId].colorMode = DaliColorMode::Tc;
         updatedState = m_groupStates[busId][groupId];
 
         for (size_t i = 0; i < m_devices.size(); ++i) {
@@ -617,8 +635,7 @@ esp_err_t DaliDeviceRegistry::setGroupColor(const uint8_t busId, const uint8_t g
     DeviceMask affectedMask;
     {
         std::lock_guard<std::mutex> lock(m_registryMutex);
-        m_groupStates[busId][groupId].rgb = DaliRGB{r, g, b};
-        updatedState = m_groupStates[busId][groupId];
+        bool groupHasRgbw = w.has_value();
 
         for (size_t i = 0; i < m_devices.size(); ++i) {
             if (auto* gear = etl::get_if<ControlGear>(&m_devices[i])) {
@@ -628,13 +645,20 @@ esp_err_t DaliDeviceRegistry::setGroupColor(const uint8_t busId, const uint8_t g
                 auto it = m_groupAssignments.find(gear->longAddress);
                 if (it != m_groupAssignments.end() && it->second.test(groupId)) {
                     if (gear->color.has_value() && gear->color->supportsRgb) {
-                        gear->color->currentRgb = DaliRGB{r, g, b};
-                        gear->color->activeMode = DaliColorMode::Rgb;
+                        const bool isRgbw = w.has_value() || gear->color->rgbChannels >= 4;
+                        gear->color->currentRgb = DaliRGB{r, g, b, w};
+                        gear->color->activeMode = isRgbw ? DaliColorMode::Rgbw : DaliColorMode::Rgb;
+                        if (isRgbw)
+                            groupHasRgbw = true;
                         affectedMask.set(i);
                     }
                 }
             }
         }
+
+        m_groupStates[busId][groupId].rgb = DaliRGB{r, g, b, w};
+        m_groupStates[busId][groupId].colorMode = groupHasRgbw ? DaliColorMode::Rgbw : DaliColorMode::Rgb;
+        updatedState = m_groupStates[busId][groupId];
     }
 
     notifyGroupChange(busId, groupId, updatedState);
@@ -645,16 +669,17 @@ esp_err_t DaliDeviceRegistry::setGroupColor(const uint8_t busId, const uint8_t g
 esp_err_t DaliDeviceRegistry::setGroupBrightness(const uint8_t busId, const uint8_t groupId, const uint8_t level) {
     if (groupId >= 16 || busId >= BusCount)
         return ESP_ERR_INVALID_ARG;
-    const esp_err_t err = m_bus.sendDAPC(DaliAddressType::Group, groupId, level);
+    const uint8_t safeLevel = std::min<uint8_t>(level, 254);
+    const esp_err_t err = m_bus.sendDAPC(DaliAddressType::Group, groupId, safeLevel);
     if (err == ESP_OK) {
         DaliGroupState updatedState;
         DeviceMask affectedMask;
 
         {
             std::lock_guard<std::mutex> lock(m_registryMutex);
-            m_groupStates[busId][groupId].currentLevel = level;
-            if (level > 0)
-                m_groupStates[busId][groupId].lastLevel = level;
+            m_groupStates[busId][groupId].currentLevel = safeLevel;
+            if (safeLevel > 0)
+                m_groupStates[busId][groupId].lastLevel = safeLevel;
             updatedState = m_groupStates[busId][groupId];
 
             for (size_t i = 0; i < m_devices.size(); ++i) {
@@ -664,9 +689,9 @@ esp_err_t DaliDeviceRegistry::setGroupBrightness(const uint8_t busId, const uint
 
                     auto it = m_groupAssignments.find(gear->longAddress);
                     if (it != m_groupAssignments.end() && it->second.test(groupId)) {
-                        gear->currentLevel = level;
-                        if (level > 0)
-                            gear->lastLevel = level;
+                        gear->currentLevel = safeLevel;
+                        if (safeLevel > 0)
+                            gear->lastLevel = safeLevel;
                         affectedMask.set(i);
                     }
                 }
@@ -714,7 +739,7 @@ esp_err_t DaliDeviceRegistry::setGroupPower(const uint8_t busId, const uint8_t g
     {
         std::lock_guard<std::mutex> lock(m_registryMutex);
         restoreLevel = m_groupStates[busId][groupId].lastLevel;
-        if (restoreLevel == 0)
+        if (restoreLevel == 0 || restoreLevel > 254)
             restoreLevel = 254;
     }
     return setGroupBrightness(busId, groupId, restoreLevel);
@@ -996,15 +1021,23 @@ void DaliDeviceRegistry::pollSingleDevice(const DaliInternalAddr addr) {
             gear->available = isOnline;
 
             if (isOnline) {
-                const bool levelChanged = (gear->currentLevel != *levelOpt);
+                const bool isMask = (*levelOpt == 255);
+                uint8_t effectiveLevel = gear->currentLevel;
+                if (!isMask) {
+                    effectiveLevel = *levelOpt;
+                } else if (statusOpt.has_value() && ((*statusOpt & 0x04) == 0)) {
+                    effectiveLevel = 0;
+                }
+
+                const bool levelChanged = (gear->currentLevel != effectiveLevel);
                 const bool statusChanged = statusOpt.has_value() && (gear->statusByte != *statusOpt);
 
-                gear->currentLevel = *levelOpt;
+                gear->currentLevel = effectiveLevel;
                 if (statusOpt.has_value()) {
                     gear->statusByte = *statusOpt;
                 }
-                if (*levelOpt > 0)
-                    gear->lastLevel = *levelOpt;
+                if (!isMask && effectiveLevel > 0 && effectiveLevel <= 254)
+                    gear->lastLevel = effectiveLevel;
 
                 if (!gear->staticDataLoaded) {
                     needFetchMetadata = true;
@@ -1434,9 +1467,10 @@ void DaliDeviceRegistry::commission24BitDevices() {
 }
 
 void DaliDeviceRegistry::getGroupColorCapabilities(const uint8_t busId, const uint8_t groupId, bool& supportsTc,
-                                                   bool& supportsRgb) const {
+                                                   bool& supportsRgb, bool& supportsRgbw) const {
     supportsTc = false;
     supportsRgb = false;
+    supportsRgbw = false;
     std::lock_guard<std::mutex> lock(m_registryMutex);
     for (const auto& dev : m_devices) {
         if (const auto* gear = etl::get_if<ControlGear>(&dev)) {
@@ -1446,8 +1480,11 @@ void DaliDeviceRegistry::getGroupColorCapabilities(const uint8_t busId, const ui
             if (it != m_groupAssignments.end() && it->second.test(groupId)) {
                 if (gear->color->supportsTc)
                     supportsTc = true;
-                if (gear->color->supportsRgb)
+                if (gear->color->supportsRgb) {
                     supportsRgb = true;
+                    if (gear->color->rgbChannels >= 4)
+                        supportsRgbw = true;
+                }
             }
         }
     }
@@ -1524,9 +1561,12 @@ bool DaliDeviceRegistry::loadAddressMapFromNvs() {
             if (item.deviceType != 0xFF)
                 gear.deviceType = item.deviceType;
             if (item.supportsRgb || item.supportsTc) {
-                gear.color = ColorFeatures{.supportsRgb = item.supportsRgb, .supportsTc = item.supportsTc};
+                const uint8_t channels =
+                    (item.supportsRgb && item.rgbChannels < 3) ? static_cast<uint8_t>(3) : item.rgbChannels;
+                gear.color = ColorFeatures{
+                    .supportsRgb = item.supportsRgb, .supportsTc = item.supportsTc, .rgbChannels = channels};
             }
-            gear.staticDataLoaded = true;
+            gear.staticDataLoaded = !(item.supportsRgb && item.rgbChannels == 0);
             gear.available = false;
             m_devices.push_back(gear);
             m_internalToLongMap[mapIdx] = item.longAddress;
@@ -1581,6 +1621,7 @@ esp_err_t DaliDeviceRegistry::saveAddressMapToNvs() {
                 if (gear->color.has_value()) {
                     item.supportsRgb = gear->color->supportsRgb;
                     item.supportsTc = gear->color->supportsTc;
+                    item.rgbChannels = gear->color->rgbChannels;
                 }
             } else {
                 item.isInput = true;

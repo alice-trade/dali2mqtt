@@ -192,11 +192,12 @@ esp_err_t ApiHandlers::setConfig(httpd_req_t* req) {
 
     httpd_resp_set_type(req, "application/json");
     if (result.requiresReboot) {
-        httpd_resp_send(req, R"({"status":"ok","message":"Settings saved. Restarting device..."})",
+        httpd_resp_send(req, R"({"status":"ok","reboot":true,"message":"Settings saved. Restarting device..."})",
                         HTTPD_RESP_USE_STRLEN);
         xTaskCreate(webRebootTaskRunner, "web_reboot", 2048, nullptr, 5, nullptr);
     } else {
-        httpd_resp_send(req, R"({"status":"ok","message":"Settings saved successfully."})", HTTPD_RESP_USE_STRLEN);
+        httpd_resp_send(req, R"({"status":"ok","reboot":false,"message":"Settings saved successfully."})",
+                        HTTPD_RESP_USE_STRLEN);
     }
     return ESP_OK;
 }
@@ -239,6 +240,7 @@ esp_err_t ApiHandlers::getInfo(httpd_req_t* req) {
     doc["configured"] = ctx->config.isConfigured();
 
     const auto ota = ctx->ota.getVersionInfo();
+    const auto otaStatus = ctx->ota.getStatus();
     const auto otaObj = doc["ota"].to<JsonObject>();
     otaObj["installed_version"] = DALIMQTT_VERSION;
     otaObj["latest_version"] = ota.latestVersion.c_str();
@@ -246,6 +248,12 @@ esp_err_t ApiHandlers::getInfo(httpd_req_t* req) {
     otaObj["release_url"] = ota.releaseUrl.c_str();
     otaObj["is_updating"] = ctx->ota.isUpdating();
     otaObj["is_checking"] = ctx->ota.isCheckingVersion();
+    otaObj["status"] = (otaStatus == OtaStatus::InProgress)        ? "in_progress"
+                       : (otaStatus == OtaStatus::CheckingVersion) ? "checking"
+                       : (otaStatus == OtaStatus::Verifying)       ? "verifying"
+                       : (otaStatus == OtaStatus::Success)         ? "success"
+                       : (otaStatus == OtaStatus::Failed)          ? "failed"
+                                                                   : "idle";
 
     const size_t neededSize = measureJson(doc) + 1;
     auto* buf = static_cast<char*>(ctx->arena.allocate(neededSize));

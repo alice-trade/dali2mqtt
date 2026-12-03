@@ -180,7 +180,9 @@ The bridge polls devices and publishes state updates to:
   "status_byte": 4,
   "available": true,
   "lamp_failure": false,
-  "gear_failure": false
+  "gear_failure": false,
+  "color_mode": "rgbw",
+  "color": { "r": 254, "g": 128, "b": 0, "w": 200 }
 }
 ```
 

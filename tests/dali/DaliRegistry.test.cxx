@@ -5,6 +5,7 @@
 #include "dali/DaliBusEngine.hxx"
 #include "dali/DaliDeviceRegistry.hxx"
 #include "dali/RmtDaliTransceiver.hxx"
+#include <cstdio>
 #include <esp_timer.h>
 
 using namespace daliMQTT;
@@ -16,7 +17,8 @@ static void test_nvs_blob_struct_alignment_and_layout() {
     item.longAddress = 0x123456;
     item.internalAddress = 0x010A;
     item.deviceType = 8;
-    strncpy(item.gtin, "04008321987654", sizeof(item.gtin) - 1);
+    snprintf(item.gtin, sizeof(item.gtin), "%s", "04008321987654");
+    item.rgbChannels = 4;
     item.isInput = false;
     item.supportsRgb = true;
     item.supportsTc = true;
@@ -35,6 +37,7 @@ static void test_nvs_blob_struct_alignment_and_layout() {
     TEST_ASSERT_EQUAL_HEX8(0x0A, raw[4]);
     TEST_ASSERT_EQUAL_HEX8(0x01, raw[5]);
     TEST_ASSERT_EQUAL_HEX8(8, raw[6]);
+    TEST_ASSERT_EQUAL_UINT8(4, raw[22]);
 }
 
 static void test_device_registry_sync_queuing() {

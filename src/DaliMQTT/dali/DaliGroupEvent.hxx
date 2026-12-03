@@ -16,6 +16,7 @@ struct GroupStateChangeEvent {
     uint8_t level{0};
     std::optional<uint16_t> colorTemp;
     std::optional<DaliRGB> rgb;
+    DaliColorMode colorMode{DaliColorMode::Unknown};
 };
 
 using GroupStateCallback = void (*)(const GroupStateChangeEvent& event, void* userCtx);

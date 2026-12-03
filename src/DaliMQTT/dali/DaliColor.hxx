@@ -14,17 +14,19 @@ struct DaliRGB {
     uint8_t r{0};
     uint8_t g{0};
     uint8_t b{0};
+    std::optional<uint8_t> w{std::nullopt};
     constexpr auto operator<=>(const DaliRGB&) const noexcept = default;
 };
 
 enum class DaliColorMode : uint8_t {
     Unknown,
-    Tc, ///< Tunable White
-    Rgb ///< RGB / RGBW
+    Tc,  ///< Tunable White
+    Rgb, ///< RGB
+    Rgbw ///< RGBW
 };
 
 struct ColorFeatures {
-    DaliColorMode activeMode{DaliColorMode::Tc};
+    DaliColorMode activeMode{DaliColorMode::Unknown};
     std::optional<uint16_t> minMireds;
     std::optional<uint16_t> maxMireds;
     std::optional<uint16_t> currentTc;

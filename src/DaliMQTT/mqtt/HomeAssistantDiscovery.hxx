@@ -7,6 +7,7 @@
 #include "dali/DaliDeviceRegistry.hxx"
 #include "mqtt/MqttClient.hxx"
 #include "system/ConfigStructure.hxx"
+#include "utils/Arena.hxx"
 #include <ArduinoJson.h>
 #include <mutex>
 
@@ -29,6 +30,8 @@ class HomeAssistantDiscovery {
     DaliDeviceRegistry& m_registry;
     mutable std::mutex m_bufMutex{};
     mutable char m_payloadBuf[1536]{};
+    mutable std::mutex m_namesMutex{};
+    mutable memory::StaticArena<5632> m_namesArena{};
 };
 
 } // namespace daliMQTT

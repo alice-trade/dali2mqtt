@@ -36,6 +36,13 @@ inline GroupAssignments DaliDeviceRegistry::getGroupAssignments() const {
     return m_groupAssignments;
 }
 
+template <typename Fn> inline void DaliDeviceRegistry::forEachGroupAssignment(Fn&& fn) const {
+    std::lock_guard<std::mutex> lock(m_registryMutex);
+    for (const auto& [longAddr, groups] : m_groupAssignments) {
+        fn(longAddr, groups);
+    }
+}
+
 inline std::optional<DaliInternalAddr> DaliDeviceRegistry::getInternalAddress(const DaliLongAddress_t longAddr) const {
     std::lock_guard<std::mutex> lock(m_registryMutex);
 
