@@ -22,7 +22,7 @@ When the bridge connects to the MQTT broker, it publishes discovery configuratio
     *   Each luminaire includes a diagnostic `Lamp Fault` entity (`device_class: "problem"`) that turns `ON` if the ballast reports a lamp failure bit in its DALI status byte.
 3.  **DALI Groups (`light`):**
     *   DALI Groups (`0`–`15`) appear as `Light` entities (`DALI Bus 0 Group 0` .. `15`).
-    *   If any luminaire assigned to a group supports DT8 Tunable White or RGB, the group entity automatically exposes `color_temp` and/or `rgb` controls.
+    *   If any luminaire assigned to a group supports DT8 Tunable White or RGB/RGBW, the group entity automatically exposes `color_temp` and/or `rgb` (`rgbw` when 4+ RGBWAF channels are present) controls.
 4.  **Scenes (`select`):**
     *   A `DALI Bus 0 Scenes` select entity allows recalling DALI Scenes (`Scene 0` – `Scene 15`).
 5.  **Firmware Update (`update`):**

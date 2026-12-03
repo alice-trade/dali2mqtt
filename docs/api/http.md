@@ -31,7 +31,9 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
         "latest_version": "0.16.0",
         "update_available": false,
         "release_url": "",
-        "is_updating": false
+        "is_updating": false,
+        "is_checking": false,
+        "status": "idle"
       }
     }
     ```
@@ -79,6 +81,14 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
 ### Set Configuration
 *   **POST** `/api/config`
 *   **Payload:** JSON object with any subset of configuration fields (`wifi_ssid`, `wifi_password`, `mqtt_uri`, `mqtt_user`, `mqtt_pass`, `mqtt_base_topic`, `mqtt_ca_cert`, `client_id`, `http_domain`, `http_user`, `http_pass`, `dali_poll_interval_ms`, `telemetry_interval_sec`, `ota_check_interval_days`, `ota_url`, `hass_discovery_enabled`, `hass_discovery_prefix`, `syslog_enabled`, `syslog_server`, `raw_monitor_enabled`, `buses`).
+*   **Response (`200 OK`):**
+    ```json
+    {
+      "status": "ok",
+      "reboot": false,
+      "message": "Settings saved successfully."
+    }
+    ```
 *   **Note:** Modifying network credentials, MQTT connection parameters, Client ID, OTA check interval, raw monitor mode, or DALI RX/TX GPIO pins automatically triggers a device reboot. Updating polling intervals or WebUI credentials applies immediately without rebooting.
 
 ---

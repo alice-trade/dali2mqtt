@@ -185,6 +185,7 @@ The bridge polls devices and publishes state updates to:
   "color": { "r": 254, "g": 128, "b": 0, "w": 200 }
 }
 ```
+*For DT8 luminaires and groups, `"color_mode"` (`"color_temp"`, `"rgb"`, or `"rgbw"`) is included along with `"color_temp"` (in mireds) or `"color"` (`r`, `g`, `b`, and `w` for `rgbw`).*
 
 ### Scene Control (Scene Command Topic)
 
@@ -229,6 +230,9 @@ The updated group mask is published to `{base_topic}/light/{long_address}/groups
 24-bit event frames from DALI-2 control devices are published to:
 *   `{base_topic}/event/long/{long_address}` (if mapped in registry)
 *   `{base_topic}/event/short/{short_address}`
+*   `{base_topic}/event/group/{device_group}` (device group addressing, `0`–`31`)
+*   `{base_topic}/event/instance_group/{instance_group}` (instance group addressing, `0`–`31`)
+*   `{base_topic}/event/instance/{instance_type}/{instance_number}` (instance addressing)
 
 **Payload Example (JSON):**
 
@@ -236,6 +240,7 @@ The updated group mask is published to `{base_topic}/light/{long_address}/groups
 {
   "type": "event",
   "bus": 0,
+  "address_type": "short",
   "address": 10,
   "instance": 1,
   "instance_type": 4,
@@ -243,6 +248,7 @@ The updated group mask is published to `{base_topic}/light/{long_address}/groups
   "illuminance_raw": 81
 }
 ```
+*Depending on `"address_type"`, the target identifier is reported in `"address"` (`long`/`short`), `"group"` (`group`), or `"instance_group"` (`instance_group`), and omitted for `instance`.*
 *For occupancy sensors (`instance_type: 3`), boolean `"occupied"` and `"movement"` fields are included for valid Part 303 events; for light sensors (`instance_type: 4`), the 10-bit relative `"illuminance_raw"` value (`0`–`1023`) is included.*
 
 ### Availability & Diagnostics

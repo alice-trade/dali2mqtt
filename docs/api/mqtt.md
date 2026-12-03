@@ -76,7 +76,7 @@ The bridge uses a structured topic hierarchy rooted at `{base}`. Base Topic defa
   "available": true,
   "lamp_failure": false,
   "gear_failure": false,
-  "color_temp": 300,
+  "color_mode": "rgbw",
   "color": {
     "r": 254,
     "g": 128,
@@ -97,7 +97,8 @@ The bridge uses a structured topic hierarchy rooted at `{base}`. Base Topic defa
   "color": {
     "r": 254,
     "g": 128,
-    "b": 0
+    "b": 0,
+    "w": 200
   }
 }
 ```
@@ -145,24 +146,30 @@ The bridge uses a structured topic hierarchy rooted at `{base}`. Base Topic defa
 Events from DALI-2 push buttons, occupancy sensors (Part 303), and light sensors (Part 304).
 
 **Topic:** `{base}/event/{type}/{address}`
-*   `{type}`: `long` (if the short address is mapped to a known 24-bit Long Address in the registry) or `short`.
-*   `{address}`: 6-character HEX Long Address (e.g., `FD0001`) or numeric short/group address.
+*   `{base}/event/long/{long_addr}` — short-addressed device mapped in registry (`long_addr` is 6-char HEX, e.g. `FD0001`).
+*   `{base}/event/short/{short_addr}` — unmapped short-addressed device (`0`–`63`).
+*   `{base}/event/group/{device_group}` — device group addressing (`0`–`31`).
+*   `{base}/event/instance_group/{instance_group}` — instance group addressing (`0`–`31`).
+*   `{base}/event/instance/{instance_type}/{instance_number}` — instance addressing.
 
 **Payload:**
 ```json
 {
   "type": "event",
   "bus": 0,
+  "address_type": "short",
   "address": 1,
   "instance": 0,
   "instance_type": 3,
-  "event_code": 1,
+  "event_code": 3,
   "occupied": true,
-  "illuminance_lux": 100.0
+  "movement": true
 }
 ```
-*   When `instance_type == 3` (Occupancy Sensor, IEC 62386-303), the boolean field `occupied` is automatically added.
-*   When `instance_type == 4` (Light Sensor, IEC 62386-304), the logarithmic sensor value is automatically converted to `illuminance_lux`.
+*   `address_type`: `"long"`, `"short"`, `"group"`, `"instance_group"`, or `"instance"`.
+*   Depending on `address_type`, the source identifier is placed in `"address"` (`long`/`short`), `"group"` (`group`), or `"instance_group"` (`instance_group`), and omitted for `instance`.
+*   When `instance_type == 3` (Occupancy Sensor, IEC 62386-303), boolean `"occupied"` and `"movement"` fields are added for valid Part 303 events.
+*   When `instance_type == 4` (Light Sensor, IEC 62386-304), `"illuminance_raw"` (10-bit relative illuminance, `0`–`1023`) is added.
 
 ---
 
@@ -209,12 +216,6 @@ Disabled by default. Enable via the WebUI or by publishing `{"raw_monitor_enable
       "value": 4
     }
     ```
-  "bits": 16,
-  "twice": false,
-  "tag": "req_1"
-}
-
-**Response Topic:** `{base}/cmd/res` (if `tag` is provided): `{"tag": "req_1", "status": "ok", "response": 4}` or `{"tag": "req_1", "status": "no_reply"}`.
 
 ---
 
