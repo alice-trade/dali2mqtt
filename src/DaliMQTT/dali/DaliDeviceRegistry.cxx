@@ -569,7 +569,9 @@ esp_err_t DaliDeviceRegistry::setColor(const DaliLongAddress_t longAddr, const u
                         gear->color = ColorFeatures();
                     gear->color->currentRgb = DaliRGB{r, g, b, w};
                     gear->color->activeMode =
-                        (gear->color->rgbChannels >= 4) || (gear->color->rgbChannels == 0 && w.has_value()) ? DaliColorMode::Rgbw : DaliColorMode::Rgb;
+                        (gear->color->rgbChannels >= 4) || (gear->color->rgbChannels == 0 && w.has_value())
+                            ? DaliColorMode::Rgbw
+                            : DaliColorMode::Rgb;
                     copyGear = *gear;
                     found = true;
                 }
@@ -1343,7 +1345,8 @@ void DaliDeviceRegistry::commissionNewDevices() {
                 verifyRetries = 1;
             }
             if (verifyRetries > 3) {
-                ESP_LOGE(TAG, "Device 0x%06lX did not withdraw after verify failures; aborting commissioning", longAddr);
+                ESP_LOGE(TAG, "Device 0x%06lX did not withdraw after verify failures; aborting commissioning",
+                         longAddr);
                 break;
             }
             ESP_LOGE(TAG, "Verify failed for Short Addr %d (Device 0x%06lX, attempt %u/3)", targetShortAddr, longAddr,
@@ -1429,7 +1432,8 @@ void DaliDeviceRegistry::commission24BitDevices() {
         const uint8_t progByte = targetShortAddr;
         m_bus.sendDeviceSpecial(DeviceSpecialOpCode::ProgramShortAddr, progByte, true);
 
-        const uint32_t verifyFrame = (0xC1U << 16) | (static_cast<uint32_t>(DeviceSpecialOpCode::VerifyShortAddr) << 8) | progByte;
+        const uint32_t verifyFrame =
+            (0xC1U << 16) | (static_cast<uint32_t>(DeviceSpecialOpCode::VerifyShortAddr) << 8) | progByte;
         const auto verifyResp = m_bus.queryRaw(verifyFrame, 24);
 
         if (verifyResp.has_value()) {

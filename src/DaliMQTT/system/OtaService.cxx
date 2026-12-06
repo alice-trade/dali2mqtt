@@ -19,8 +19,7 @@ namespace daliMQTT {
 static constexpr char TAG[] = "OtaService";
 
 namespace {
-template <size_t N>
-bool assignStringSafe(etl::string<N>& dest, std::string_view src, const char* fieldName) {
+template <size_t N> bool assignStringSafe(etl::string<N>& dest, std::string_view src, const char* fieldName) {
     if (src.size() > dest.max_size()) {
         ESP_LOGW(TAG, "OTA field '%s' length (%zu) exceeds capacity (%zu), ignoring", fieldName, src.size(),
                  dest.max_size());

@@ -76,12 +76,12 @@ enum class OpCode : uint8_t {
 
 // IEC 62386-103 Table 21 (Control Device Standard Commands)
 namespace DeviceOpCode {
-    inline constexpr uint8_t StartQuiescentMode = 0x1D;
-    inline constexpr uint8_t StopQuiescentMode = 0x1E;
-    inline constexpr uint8_t QueryDeviceStatus = 0x30;
-    inline constexpr uint8_t QueryRandomAddrH = 0x39;
-    inline constexpr uint8_t QueryRandomAddrM = 0x3A;
-    inline constexpr uint8_t QueryRandomAddrL = 0x3B;
+inline constexpr uint8_t StartQuiescentMode = 0x1D;
+inline constexpr uint8_t StopQuiescentMode = 0x1E;
+inline constexpr uint8_t QueryDeviceStatus = 0x30;
+inline constexpr uint8_t QueryRandomAddrH = 0x39;
+inline constexpr uint8_t QueryRandomAddrM = 0x3A;
+inline constexpr uint8_t QueryRandomAddrL = 0x3B;
 } // namespace DeviceOpCode
 
 } // namespace daliMQTT

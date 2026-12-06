@@ -17,7 +17,6 @@ inline float rawToLux(const uint8_t raw) noexcept {
     return (raw > 0 && raw < 0xFFU) ? powf(10.0f, (static_cast<float>(raw) - 1.0f) / 40.0f) : 0.0f;
 }
 
-
 constexpr bool isValidOccupancyEvent(const uint16_t eventCode) noexcept {
     return (eventCode & 0xFFF0U) == 0;
 }

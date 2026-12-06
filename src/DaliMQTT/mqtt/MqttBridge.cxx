@@ -1265,8 +1265,7 @@ void MqttBridge::handleNamesSetCommand(std::string_view payload) const {
                         return;
                     }
                     auto* currentRaw = static_cast<char*>(m_bridgeArena.allocate(existingLen));
-                    if (!currentRaw ||
-                        nvs_get_str(readNvs.get(), "names_json", currentRaw, &existingLen) != ESP_OK) {
+                    if (!currentRaw || nvs_get_str(readNvs.get(), "names_json", currentRaw, &existingLen) != ESP_OK) {
                         ESP_LOGE(TAG, "Failed to read existing names_json from NVS");
                         publishResult(false);
                         return;

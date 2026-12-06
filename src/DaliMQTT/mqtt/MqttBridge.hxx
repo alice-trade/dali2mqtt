@@ -66,7 +66,8 @@ class MqttBridge {
         explicit DaliBridgeEvent(const DeviceStateChangeEvent& e) noexcept : kind(Kind::DeviceState), deviceState(e) {}
         explicit DaliBridgeEvent(const GroupStateChangeEvent& e) noexcept : kind(Kind::GroupState), groupState(e) {}
         explicit DaliBridgeEvent(const InputDeviceEvent& e) noexcept : kind(Kind::InputEvent), inputEvent(e) {}
-        explicit DaliBridgeEvent(const DeviceAttributesEvent& e) noexcept : kind(Kind::DeviceAttributes), attributes(e) {}
+        explicit DaliBridgeEvent(const DeviceAttributesEvent& e) noexcept
+            : kind(Kind::DeviceAttributes), attributes(e) {}
     };
     static_assert(std::is_trivially_copyable_v<DaliBridgeEvent>,
                   "DaliBridgeEvent must be trivially copyable for FreeRTOS queue");

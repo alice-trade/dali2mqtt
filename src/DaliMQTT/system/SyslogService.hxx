@@ -5,11 +5,13 @@
 #define DALIMQTT_SYSLOGSERVICE_HXX
 
 #include <atomic>
+#include <cstdarg>
 #include <esp_err.h>
 #include <esp_log.h>
 #include <etl/string.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/ringbuf.h>
+#include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <mutex>
 
@@ -28,7 +30,10 @@ class SyslogService {
 
   private:
     __attribute__((format(printf, 1, 0))) static int syslogVprintfHook(const char* format, va_list args);
+    __attribute__((format(printf, 2, 0))) __attribute__((noinline)) static void
+    enqueueFormattedLog(SyslogService* inst, const char* format, va_list args);
     static void syslogTaskRunner(void* arg);
+    static void dnsTaskRunner(void* arg);
     void syslogWorkerLoop();
 
     bool ensureSocketConnected();
@@ -41,9 +46,15 @@ class SyslogService {
     etl::string<64> m_serverAddr{};
     int m_sockFd{-1};
     int64_t m_lastConnectAttemptUs{0};
+    int64_t m_lastDnsAttemptUs{0};
+    uint32_t m_dnsGen{0};
+    bool m_dnsPending{false};
 
     RingbufHandle_t m_ringBuf{nullptr};
+    SemaphoreHandle_t m_taskDoneSem{nullptr};
+    StaticSemaphore_t m_taskDoneSemBuf{};
     std::atomic<TaskHandle_t> m_taskHandle{nullptr};
+    std::atomic<uint32_t> m_activeHookCalls{0};
     std::atomic<bool> m_running{false};
 
     std::mutex m_socketMutex{};

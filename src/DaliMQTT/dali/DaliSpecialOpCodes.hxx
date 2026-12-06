@@ -33,16 +33,16 @@ enum class SpecialOpCode : uint8_t {
 
 // IEC 62386-103 Table 22 (Control Device Special Commands)
 namespace DeviceSpecialOpCode {
-    inline constexpr uint8_t Terminate = 0x00;
-    inline constexpr uint8_t Initialise = 0x01;
-    inline constexpr uint8_t Randomise = 0x02;
-    inline constexpr uint8_t Compare = 0x03;
-    inline constexpr uint8_t Withdraw = 0x04;
-    inline constexpr uint8_t SearchAddrH = 0x05;
-    inline constexpr uint8_t SearchAddrM = 0x06;
-    inline constexpr uint8_t SearchAddrL = 0x07;
-    inline constexpr uint8_t ProgramShortAddr = 0x08;
-    inline constexpr uint8_t VerifyShortAddr = 0x09;
+inline constexpr uint8_t Terminate = 0x00;
+inline constexpr uint8_t Initialise = 0x01;
+inline constexpr uint8_t Randomise = 0x02;
+inline constexpr uint8_t Compare = 0x03;
+inline constexpr uint8_t Withdraw = 0x04;
+inline constexpr uint8_t SearchAddrH = 0x05;
+inline constexpr uint8_t SearchAddrM = 0x06;
+inline constexpr uint8_t SearchAddrL = 0x07;
+inline constexpr uint8_t ProgramShortAddr = 0x08;
+inline constexpr uint8_t VerifyShortAddr = 0x09;
 } // namespace DeviceSpecialOpCode
 
 } // namespace daliMQTT
