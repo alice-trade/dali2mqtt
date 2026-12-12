@@ -17,12 +17,6 @@ void SystemScheduler::tick(const int64_t nowSec) {
         if (m_busHealthCb)
             m_busHealthCb(m_busHealthCtx);
     }
-
-    if (m_otaIntervalSec > 0 && (nowSec - m_lastOtaCheckSec >= m_otaIntervalSec)) {
-        m_lastOtaCheckSec = nowSec;
-        if (m_otaCheckCb)
-            m_otaCheckCb(m_otaCheckCtx);
-    }
 }
 
 } // namespace daliMQTT

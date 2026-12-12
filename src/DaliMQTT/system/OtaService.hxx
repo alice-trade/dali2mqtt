@@ -4,24 +4,28 @@
 #ifndef DALIMQTT_OTASERVICE_HXX
 #define DALIMQTT_OTASERVICE_HXX
 
-#include <ArduinoJson.h>
+#include <array>
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <esp_err.h>
+#include <esp_idf_version.h>
+#include <esp_ota_ops.h>
 #include <etl/string.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <mutex>
+#include <string_view>
+
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+#include <psa/crypto.h>
+#else
+#include <mbedtls/sha256.h>
+#endif
 
 namespace daliMQTT {
-struct OtaVersionInfo {
-    etl::string<32> latestVersion{};
-    etl::string<256> releaseUrl{};
-    etl::string<256> firmwareUrl{};
-    bool updateAvailable{false};
-    int64_t lastCheckTsSec{0};
-};
 
-enum class OtaStatus : uint8_t { Idle, CheckingVersion, InProgress, Verifying, Success, Failed };
+enum class OtaStatus : uint8_t { Idle, InProgress, Success, Failed };
 
 struct OtaProgressEvent {
     OtaStatus status{OtaStatus::Idle};
@@ -29,8 +33,18 @@ struct OtaProgressEvent {
     const char* stepDescription{""};
 };
 
+struct OtaStatusSnapshot {
+    OtaStatus status{OtaStatus::Idle};
+    uint8_t percentage{0};
+    size_t bytesWritten{0};
+    size_t totalBytes{0};
+    etl::string<64> lastError{};
+    etl::string<16> runningPartition{};
+    bool pendingVerify{false};
+};
+
 using OtaProgressCallback = void (*)(const OtaProgressEvent& event, void* userCtx);
-using OtaVersionCallback = void (*)(const OtaVersionInfo& info, void* userCtx);
+using OtaActivityCallback = void (*)(bool active, void* userCtx);
 
 class OtaService {
   public:
@@ -40,43 +54,109 @@ class OtaService {
     OtaService(const OtaService&) = delete;
     OtaService& operator=(const OtaService&) = delete;
 
-    esp_err_t startUpdate(const char* url);
+    esp_err_t beginSession(size_t expectedSize, std::string_view expectedSha256 = {});
+    esp_err_t writeChunk(const uint8_t* data, size_t len);
+    esp_err_t finishSession(bool rebootAfterSuccess = true);
+    void abortSession(const char* reason = "Update aborted");
+
+    esp_err_t startFromUrl(std::string_view url, std::string_view expectedSha256 = {});
+
+    void scheduleReboot(uint32_t delayMs = 1500);
+
     [[nodiscard]] inline bool isUpdating() const noexcept;
-    [[nodiscard]] inline bool isCheckingVersion() const noexcept;
     [[nodiscard]] inline OtaStatus getStatus() const noexcept;
+    [[nodiscard]] OtaStatusSnapshot getSnapshot() const;
 
     inline void setProgressCallback(OtaProgressCallback cb, void* ctx) noexcept;
-    esp_err_t checkForUpdateAsync(const char* manifestUrl, bool autoInstall = false, bool forceInstall = false);
-    esp_err_t applyInlineManifest(const JsonDocument& doc, bool autoInstall = false, bool forceInstall = false);
+    inline void setActivityCallback(OtaActivityCallback cb, void* ctx) noexcept;
 
-    inline void setVersionCallback(OtaVersionCallback cb, void* ctx) noexcept;
-    [[nodiscard]] inline OtaVersionInfo getVersionInfo() const noexcept;
+    [[nodiscard]] static bool parseHexSha256(std::string_view hex, std::array<uint8_t, 32>& out) noexcept;
+    [[nodiscard]] static bool isValidHttpUrl(std::string_view url) noexcept;
 
   private:
-    static void otaTaskRunner(void* arg);
-    [[noreturn]] void otaWorkerLoop();
-    static void versionCheckTaskRunner(void* arg);
-    void performVersionCheck(const char* url, bool autoInstall, bool forceInstall);
-    bool parseAndStoreManifest(const JsonDocument& doc, OtaVersionInfo& outInfo);
+    struct Sha256State {
+        Sha256State() = default;
+        inline ~Sha256State();
 
-    esp_err_t performAppOta(const char* appUrl);
-    void notifyProgress(OtaStatus status, uint8_t percentage, const char* desc);
+        Sha256State(const Sha256State&) = delete;
+        Sha256State& operator=(const Sha256State&) = delete;
 
-    std::atomic<bool> m_isUpdating{false};
-    std::atomic<bool> m_isCheckingVersion{false};
-    std::atomic<bool> m_autoInstallAfterCheck{false};
-    std::atomic<bool> m_forceInstallAfterCheck{false};
+        inline bool start() noexcept;
+        inline bool update(const uint8_t* data, size_t len) noexcept;
+        inline bool finish(std::array<uint8_t, 32>& out) noexcept;
+        inline void reset() noexcept;
+
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+        psa_hash_operation_t op = PSA_HASH_OPERATION_INIT;
+#else
+        mbedtls_sha256_context ctx{};
+#endif
+        bool active{false};
+    };
+
+    static constexpr size_t HEADER_VERIFY_SIZE = 288;
+    static constexpr size_t URL_CHUNK_SIZE = 2048;
+
+    esp_err_t beginSessionLocked(size_t expectedSize, std::string_view expectedSha256);
+    esp_err_t verifyHeaderLocked() const;
+    void failLocked(const char* reason);
+    void resetSessionLocked();
+
+    void dispatchProgress(OtaStatus status, uint8_t percentage, const char* desc) const;
+    void dispatchActivity(bool active) const;
+
+    static void urlTaskRunner(void* arg);
+    void runUrlDownload();
+    static void rebootTaskRunner(void* arg);
+
+    mutable std::mutex m_mutex{};
     std::atomic<OtaStatus> m_status{OtaStatus::Idle};
+    std::atomic<bool> m_busy{false};
+    std::atomic<bool> m_rebootScheduled{false};
+    std::atomic<uint32_t> m_rebootDelayMs{1500};
+
+    bool m_sessionActive{false};
+    bool m_urlTaskActive{false};
+    esp_ota_handle_t m_otaHandle{0};
+    const esp_partition_t* m_updatePartition{nullptr};
+    size_t m_expectedSize{0};
+    size_t m_bytesWritten{0};
+    size_t m_lastNotifiedBytes{0};
+    uint8_t m_percentage{0};
+    uint8_t m_lastNotifiedPct{0};
+
+    std::array<uint8_t, HEADER_VERIFY_SIZE> m_headerBuf{};
+    size_t m_headerBufLen{0};
+    bool m_headerVerified{false};
+
+    bool m_verifySha256{false};
+    std::array<uint8_t, 32> m_expectedSha256{};
+    Sha256State m_hasher{};
 
     etl::string<256> m_targetUrl{};
-    etl::string<256> m_manifestUrl{};
-    mutable std::mutex m_infoMutex{};
-    OtaVersionInfo m_versionInfo{};
-    OtaVersionCallback m_versionCb{nullptr};
-    void* m_versionCtx{nullptr};
-    TaskHandle_t m_taskHandle{nullptr};
+    etl::string<64> m_urlExpectedSha256{};
+    etl::string<64> m_lastError{};
+    TaskHandle_t m_urlTaskHandle{nullptr};
+
     OtaProgressCallback m_progressCb{nullptr};
     void* m_progressCtx{nullptr};
+    OtaActivityCallback m_activityCb{nullptr};
+    void* m_activityCtx{nullptr};
+};
+
+class OtaSessionGuard {
+  public:
+    inline explicit OtaSessionGuard(OtaService& ota) noexcept;
+    inline ~OtaSessionGuard();
+
+    OtaSessionGuard(const OtaSessionGuard&) = delete;
+    OtaSessionGuard& operator=(const OtaSessionGuard&) = delete;
+
+    inline void dismiss() noexcept;
+
+  private:
+    OtaService& m_ota;
+    bool m_active{true};
 };
 
 } // namespace daliMQTT

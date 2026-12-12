@@ -13,6 +13,7 @@
 #include "utils/NvsHandle.hxx"
 #include "webui/ApiContext.hxx"
 #include <ArduinoJson.h>
+#include <algorithm>
 #include <atomic>
 #include <esp_chip_info.h>
 #include <esp_log.h>
@@ -239,21 +240,20 @@ esp_err_t ApiHandlers::getInfo(httpd_req_t* req) {
                                                                          : "Busy";
     doc["configured"] = ctx->config.isConfigured();
 
-    const auto ota = ctx->ota.getVersionInfo();
-    const auto otaStatus = ctx->ota.getStatus();
+    const auto ota = ctx->ota.getSnapshot();
     const auto otaObj = doc["ota"].to<JsonObject>();
     otaObj["installed_version"] = DALIMQTT_VERSION;
-    otaObj["latest_version"] = ota.latestVersion.c_str();
-    otaObj["update_available"] = ota.updateAvailable;
-    otaObj["release_url"] = ota.releaseUrl.c_str();
-    otaObj["is_updating"] = ctx->ota.isUpdating();
-    otaObj["is_checking"] = ctx->ota.isCheckingVersion();
-    otaObj["status"] = (otaStatus == OtaStatus::InProgress)        ? "in_progress"
-                       : (otaStatus == OtaStatus::CheckingVersion) ? "checking"
-                       : (otaStatus == OtaStatus::Verifying)       ? "verifying"
-                       : (otaStatus == OtaStatus::Success)         ? "success"
-                       : (otaStatus == OtaStatus::Failed)          ? "failed"
-                                                                   : "idle";
+    otaObj["running_partition"] = ota.runningPartition.c_str();
+    otaObj["pending_verify"] = ota.pendingVerify;
+    otaObj["is_updating"] = (ota.status == OtaStatus::InProgress);
+    otaObj["percentage"] = ota.percentage;
+    otaObj["status"] = (ota.status == OtaStatus::InProgress) ? "in_progress"
+                       : (ota.status == OtaStatus::Success)  ? "success"
+                       : (ota.status == OtaStatus::Failed)   ? "failed"
+                                                             : "idle";
+    if (ota.status == OtaStatus::Failed && !ota.lastError.empty()) {
+        otaObj["last_error"] = ota.lastError.c_str();
+    }
 
     const size_t neededSize = measureJson(doc) + 1;
     auto* buf = static_cast<char*>(ctx->arena.allocate(neededSize));
@@ -725,49 +725,116 @@ esp_err_t ApiHandlers::setDaliScenes(httpd_req_t* req) {
     return ESP_OK;
 }
 
-esp_err_t ApiHandlers::triggerOtaCheck(httpd_req_t* req) {
+esp_err_t ApiHandlers::uploadOtaFirmware(httpd_req_t* req) {
     auto* ctx = static_cast<ApiContext*>(req->user_ctx);
-    if (checkAuth(req, ctx) != ESP_OK)
-        return ESP_FAIL;
-    const auto cfg = ctx->config.get();
-
-    if (cfg->otaBaseUrl.empty()) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "OTA URL is not configured");
+    if (checkAuth(req, ctx) != ESP_OK) {
         return ESP_FAIL;
     }
 
-    const esp_err_t err = ctx->ota.checkForUpdateAsync(cfg->otaBaseUrl.c_str());
-    if (err == ESP_OK) {
-        httpd_resp_send(req, R"({"status":"ok","message":"Update check initiated"})", HTTPD_RESP_USE_STRLEN);
-    } else {
-        httpd_resp_set_status(req, "409 Conflict");
-        httpd_resp_send(req, "OTA check already running", HTTPD_RESP_USE_STRLEN);
-    }
-    return ESP_OK;
-}
+    auto sendJsonError = [req](const char* httpStatus, const char* msg) {
+        char errBuf[160];
+        snprintf(errBuf, sizeof(errBuf), R"({"status":"error","message":"%s"})", msg);
+        httpd_resp_set_status(req, httpStatus);
+        httpd_resp_set_type(req, "application/json");
+        httpd_resp_set_hdr(req, "Connection", "close");
+        httpd_resp_send(req, errBuf, HTTPD_RESP_USE_STRLEN);
+    };
 
-esp_err_t ApiHandlers::triggerOtaInstall(httpd_req_t* req) {
-    auto* ctx = static_cast<ApiContext*>(req->user_ctx);
-    if (checkAuth(req, ctx) != ESP_OK)
+    if (req->content_len == 0) {
+        sendJsonError("400 Bad Request", "Empty firmware payload");
         return ESP_FAIL;
+    }
 
-    char body[256];
-    char customUrl[160] = "";
-    const int ret = httpd_req_recv(req, body, sizeof(body) - 1);
-    if (ret > 0) {
-        body[ret] = '\0';
-        JsonDocument doc;
-        if (deserializeJson(doc, body) == DeserializationError::Ok && doc["url"].is<const char*>()) {
-            strncpy(customUrl, doc["url"].as<const char*>(), sizeof(customUrl) - 1);
+    char shaHdr[72]{};
+    const size_t shaLen = httpd_req_get_hdr_value_len(req, "X-Firmware-SHA256");
+    if (shaLen > 0) {
+        if (shaLen >= sizeof(shaHdr) ||
+            httpd_req_get_hdr_value_str(req, "X-Firmware-SHA256", shaHdr, sizeof(shaHdr)) != ESP_OK) {
+            sendJsonError("400 Bad Request", "Invalid X-Firmware-SHA256 header");
+            return ESP_FAIL;
         }
     }
 
-    const esp_err_t err = ctx->ota.startUpdate(strlen(customUrl) > 0 ? customUrl : nullptr);
-    if (err == ESP_OK) {
-        httpd_resp_send(req, R"({"status":"ok","message":"Update initiated"})", HTTPD_RESP_USE_STRLEN);
-    } else {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Update start failed");
+    std::lock_guard<std::mutex> lock(ctx->arenaMutex);
+    ctx->arena.reset();
+
+    constexpr size_t CHUNK_SIZE = 4096;
+    auto* chunkBuf = static_cast<uint8_t*>(ctx->arena.allocate(CHUNK_SIZE));
+    if (!chunkBuf) {
+        sendJsonError("500 Internal Server Error", "Arena out of memory");
+        return ESP_FAIL;
     }
+
+    const esp_err_t beginErr = ctx->ota.beginSession(req->content_len, std::string_view(shaHdr, shaLen));
+    if (beginErr == ESP_ERR_INVALID_STATE) {
+        sendJsonError("409 Conflict", "OTA update already in progress");
+        return ESP_FAIL;
+    }
+    if (beginErr == ESP_ERR_INVALID_SIZE) {
+        sendJsonError("413 Payload Too Large", "Firmware exceeds OTA partition size");
+        return ESP_FAIL;
+    }
+    if (beginErr == ESP_ERR_INVALID_ARG) {
+        const auto snap = ctx->ota.getSnapshot();
+        sendJsonError("400 Bad Request",
+                      snap.lastError.empty() ? "Invalid firmware request" : snap.lastError.c_str());
+        return ESP_FAIL;
+    }
+    if (beginErr != ESP_OK) {
+        const auto snap = ctx->ota.getSnapshot();
+        sendJsonError("500 Internal Server Error",
+                      snap.lastError.empty() ? "Failed to initialize OTA" : snap.lastError.c_str());
+        return ESP_FAIL;
+    }
+
+    OtaSessionGuard sessionGuard(ctx->ota);
+    size_t received = 0;
+    int timeoutRetries = 0;
+
+    while (received < req->content_len) {
+        const size_t toRead = std::min<size_t>(CHUNK_SIZE, req->content_len - received);
+        const int ret = httpd_req_recv(req, reinterpret_cast<char*>(chunkBuf), toRead);
+        if (ret == HTTPD_SOCK_ERR_TIMEOUT) {
+            if (++timeoutRetries <= 3) {
+                continue;
+            }
+            ctx->ota.abortSession("HTTP upload timed out");
+            sessionGuard.dismiss();
+            httpd_resp_send_408(req);
+            return ESP_FAIL;
+        }
+        timeoutRetries = 0;
+
+        if (ret <= 0) {
+            return ESP_FAIL;
+        }
+
+        const esp_err_t writeErr = ctx->ota.writeChunk(chunkBuf, static_cast<size_t>(ret));
+        if (writeErr != ESP_OK) {
+            sessionGuard.dismiss();
+            const auto snap = ctx->ota.getSnapshot();
+            sendJsonError("400 Bad Request", snap.lastError.empty() ? "Firmware write failed" : snap.lastError.c_str());
+            return ESP_FAIL;
+        }
+        received += static_cast<size_t>(ret);
+        vTaskDelay(1);
+    }
+
+    sessionGuard.dismiss();
+    const esp_err_t finishErr = ctx->ota.finishSession(/*rebootAfterSuccess=*/false);
+    if (finishErr != ESP_OK) {
+        const auto snap = ctx->ota.getSnapshot();
+        sendJsonError("400 Bad Request",
+                      snap.lastError.empty() ? "Firmware verification failed" : snap.lastError.c_str());
+        return ESP_FAIL;
+    }
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Connection", "close");
+    httpd_resp_send(req, R"({"status":"ok","reboot":true,"message":"Firmware uploaded. Rebooting..."})",
+                    HTTPD_RESP_USE_STRLEN);
+    ctx->ota.scheduleReboot(1500);
     return ESP_OK;
 }
+
 } // namespace daliMQTT

@@ -23,25 +23,19 @@ class SystemScheduler {
 
     inline void setTelemetryCallback(ScheduledActionCallback cb, void* ctx, uint32_t intervalSec) noexcept;
     inline void setBusHealthCallback(ScheduledActionCallback cb, void* ctx, uint32_t intervalSec) noexcept;
-    inline void setOtaCheckCallback(ScheduledActionCallback cb, void* ctx, uint32_t intervalSec) noexcept;
 
   private:
     int64_t m_lastTelemetrySec{0};
     int64_t m_lastBusHealthSec{0};
-    int64_t m_lastOtaCheckSec{0};
 
     uint32_t m_telemetryIntervalSec{0};
     uint32_t m_busHealthIntervalSec{0};
-    uint32_t m_otaIntervalSec{0};
 
     ScheduledActionCallback m_telemetryCb{nullptr};
     void* m_telemetryCtx{nullptr};
 
     ScheduledActionCallback m_busHealthCb{nullptr};
     void* m_busHealthCtx{nullptr};
-
-    ScheduledActionCallback m_otaCheckCb{nullptr};
-    void* m_otaCheckCtx{nullptr};
 };
 
 } // namespace daliMQTT

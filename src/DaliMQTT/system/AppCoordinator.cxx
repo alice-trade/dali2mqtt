@@ -27,9 +27,9 @@ void AppCoordinator::start() {
 
     m_deps.scheduler.setTelemetryCallback(&onMinuteTelemetry, this, cfg->telemetryIntervalSec);
     m_deps.scheduler.setBusHealthCallback(&onBusHealthCheck, this, 10);
-    m_deps.scheduler.setOtaCheckCallback(&onOtaCheck, this, static_cast<uint32_t>(cfg->otaCheckIntervalDays) * 86400);
 
     m_deps.dali.Registry().setPollIntervalMs(cfg->daliPollIntervalMs);
+    m_deps.ota.setActivityCallback(&onOtaActivityChanged, this);
     m_deps.dali.init(cfg->buses[0]);
 
     m_deps.network.setEventQueue(m_deps.systemQueue);
@@ -40,7 +40,6 @@ void AppCoordinator::start() {
         ESP_LOGI(TAG, "Network not configured. Starting Provisioning AP: '%s'...", CONFIG_DALI2MQTT_WIFI_AP_SSID);
         m_deps.network.startAccessPoint(CONFIG_DALI2MQTT_WIFI_AP_SSID, CONFIG_DALI2MQTT_WIFI_AP_PASS);
         m_deps.network.startMdns(CONFIG_DALI2MQTT_WEBUI_DEFAULT_MDNS_DOMAIN, "Setup");
-        m_deps.controls.checkAndValidateOta();
 
     } else {
         m_state.store(AppState::ConnectingNetwork);
@@ -52,13 +51,15 @@ void AppCoordinator::start() {
         ESP_LOGI(TAG, "Starting Web UI HTTP server...");
         m_deps.webUi.start();
     }
+    if (m_state.load(std::memory_order_relaxed) == AppState::Provisioning) {
+        m_deps.controls.checkAndValidateOta();
+    }
     m_deps.dali.Registry().requestBroadcastSync(2000, 1400);
 }
 
 void AppCoordinator::handleNetworkConnected() {
     const auto cfg = m_deps.config.get();
     ESP_LOGI(TAG, "[%s] Connected! IP: %s", NetworkPlatform::getInterfaceName(), m_deps.network.getIpAddress().c_str());
-    m_deps.controls.checkAndValidateOta();
 
     m_deps.network.startMdns(cfg->httpDomain.c_str(), cfg->clientId.c_str());
 
@@ -82,6 +83,8 @@ void AppCoordinator::handleNetworkConnected() {
                  cfg->httpDomain.c_str());
         m_state.store(AppState::Provisioning);
     }
+
+    m_deps.controls.checkAndValidateOta();
 }
 
 void AppCoordinator::handleNetworkDisconnected() {
@@ -158,15 +161,10 @@ void AppCoordinator::onBusHealthCheck(void* ctx) {
     }
 }
 
-void AppCoordinator::onOtaCheck(void* ctx) {
+void AppCoordinator::onOtaActivityChanged(const bool active, void* ctx) {
     auto* self = static_cast<AppCoordinator*>(ctx);
-    if (self->m_deps.network.getStatus() != NetworkStatus::Connected)
-        return;
-
-    const auto cfg = self->m_deps.config.get();
-    if (!cfg->otaBaseUrl.empty()) {
-        self->m_deps.ota.checkForUpdateAsync(cfg->otaBaseUrl.c_str());
-    }
+    ESP_LOGI(TAG, "OTA activity %s: %s DALI polling", active ? "started" : "ended", active ? "pausing" : "resuming");
+    self->m_deps.dali.Registry().setPaused(active);
 }
 
 } // namespace daliMQTT

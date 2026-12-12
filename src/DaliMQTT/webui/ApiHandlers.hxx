@@ -57,8 +57,7 @@ struct ApiHandlers {
     static esp_err_t getDaliScenes(httpd_req_t* req);
     static esp_err_t setDaliScenes(httpd_req_t* req);
 
-    static esp_err_t triggerOtaCheck(httpd_req_t* req);
-    static esp_err_t triggerOtaInstall(httpd_req_t* req);
+    static esp_err_t uploadOtaFirmware(httpd_req_t* req);
 
     static void webRebootTaskRunner(void* arg);
     static void webScanTaskRunner(void* arg);

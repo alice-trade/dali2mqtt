@@ -78,7 +78,6 @@ class MqttBridge {
     static void onDaliGroupStateChanged(const GroupStateChangeEvent& event, void* ctx);
     static void onDaliInputEvent(const InputDeviceEvent& event, void* ctx);
     static void onOtaProgressChanged(const OtaProgressEvent& event, void* ctx);
-    static void onOtaVersionReceived(const OtaVersionInfo& info, void* ctx);
     static void onRawBusFrameObserved(const DaliRawFrame& frame, uint8_t busId, void* ctx);
 
     static void bridgeTaskRunner(void* arg);
@@ -91,7 +90,7 @@ class MqttBridge {
                                 void (*runner)(void*)) const;
 
     void routeIncomingCommand(std::string_view topic, std::string_view payload) const;
-    void handleOtaCommand(std::string_view payload, bool isInstallTopic) const;
+    void handleOtaCommand(std::string_view payload) const;
     void handleLightCommand(std::string_view targetPath, std::string_view payload) const;
     void handleGroupConfigCommand(std::string_view payload) const;
     void handleGroupConfigGetCommand() const;
@@ -106,7 +105,7 @@ class MqttBridge {
     void handleNamesGetCommand() const;
     void handleNamesSetCommand(std::string_view payload) const;
     void replayAllCachedStates() const;
-    void publishOtaState(const char* latestVersion, const char* releaseUrl, bool inProgress, uint8_t pct) const;
+    void publishOtaStatus(OtaStatus status, uint8_t pct, const char* message, bool retain = false) const;
     void handleHomeAssistantStatus(std::string_view payload) const;
 
     void handleBusScanCommand() const;

@@ -306,26 +306,27 @@ Immediately republishes all cached device states, static attributes, and group s
 
 ## OTA Firmware Updates
 
-### Update State
-**Topic:** `{base}/update/state` (Retain: `true`)
+### Update Status
+**Topic:** `{base}/ota/status` (Retain: `true` for `idle`/`success`)
 ```json
 {
-  "installed_version": "0.16.0",
-  "latest_version": "0.16.2",
-  "update_available": true,
-  "in_progress": false,
-  "update_percentage": 0,
-  "release_url": "https://github.com/alice-trade/dali2mqtt/releases/tag/v0.16.2"
+  "status": "in_progress",
+  "version": "0.16.0",
+  "partition": "ota_0",
+  "pending_verify": false,
+  "percentage": 45,
+  "message": "Flashing firmware..."
 }
 ```
+`status`: `"idle"`, `"in_progress"`, `"success"`, or `"failed"`.
 
-### Check for Updates
-**Topic:** `{base}/update/check`
-*   Payload `"CHECK"` or empty: Checks the `ota_url` stored in configuration.
-*   Payload JSON: `{"manifest_url": "https://...", "save_url": true, "install": false, "force": false}` or an inline release manifest JSON.
-
-### Install Firmware Update
-**Topic:** `{base}/update/install`
-*   Payload `"INSTALL"` or empty: Installs the firmware URL from the latest manifest check.
-*   Payload JSON (Direct binary URL): `{"url": "https://example.com/daliMQTT.bin"}`.
-*   Payload JSON (Manifest check + install): `{"manifest_url": "https://...", "force": true}`.
+### Trigger Update from URL
+**Topic:** `{base}/ota/update`
+*   Plain HTTP/HTTPS URL string: `http://192.168.1.10:8000/daliMQTT.bin`
+*   JSON with optional SHA-256 verification:
+    ```json
+    {
+      "url": "http://192.168.1.10:8000/daliMQTT.bin",
+      "sha256": "optional_64_char_hex_sha256"
+    }
+    ```

@@ -62,9 +62,10 @@ const formatValue = (key: string, val: any): string => {
   if (typeof val === 'boolean') return val ? 'Yes' : 'No';
 
   if (key === 'ota' && typeof val === 'object') {
-    if (val.is_updating) return 'Updating in progress...';
-    if (val.update_available) return `Update available (${val.latest_version})`;
-    return `Up to date (${val.installed_version || 'v' + info.value?.version})`;
+    const part = val.running_partition ? ` [${val.running_partition}]` : '';
+    if (val.is_updating) return `Updating (${val.percentage ?? 0}%)...`;
+    if (val.pending_verify) return `Pending verification${part}`;
+    return `Ready (v${val.installed_version || info.value?.version}${part})`;
   }
 
   if (typeof val === 'object') return JSON.stringify(val);

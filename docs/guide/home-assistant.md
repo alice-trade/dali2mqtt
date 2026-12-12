@@ -25,8 +25,6 @@ When the bridge connects to the MQTT broker, it publishes discovery configuratio
     *   If any luminaire assigned to a group supports DT8 Tunable White or RGB/RGBW, the group entity automatically exposes `color_temp` and/or `rgb` (`rgbw` when 4+ RGBWAF channels are present) controls.
 4.  **Scenes (`select`):**
     *   A `DALI Bus 0 Scenes` select entity allows recalling DALI Scenes (`Scene 0` – `Scene 15`).
-5.  **Firmware Update (`update`):**
-    *   A `Firmware Update` entity on the bridge device displays the installed firmware version, notifies you when a new release is found via the OTA manifest URL, reports flashing progress percentage, and lets you trigger OTA updates directly from the Home Assistant.
 
 ## Forcing Re-Discovery
 

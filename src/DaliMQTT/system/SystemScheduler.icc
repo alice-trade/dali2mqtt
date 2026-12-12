@@ -20,13 +20,6 @@ inline void SystemScheduler::setBusHealthCallback(ScheduledActionCallback cb, vo
     m_busHealthIntervalSec = intervalSec;
 }
 
-inline void SystemScheduler::setOtaCheckCallback(ScheduledActionCallback cb, void* ctx,
-                                                 const uint32_t intervalSec) noexcept {
-    m_otaCheckCb = cb;
-    m_otaCheckCtx = ctx;
-    m_otaIntervalSec = intervalSec;
-}
-
 } // namespace daliMQTT
 
 #endif // DALIMQTT_SYSTEMSCHEDULER_ICC

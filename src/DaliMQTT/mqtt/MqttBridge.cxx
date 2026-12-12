@@ -99,7 +99,6 @@ esp_err_t MqttBridge::start() {
     }
 
     m_ota.setProgressCallback(&onOtaProgressChanged, this);
-    m_ota.setVersionCallback(&onOtaVersionReceived, this);
     m_mqtt.setConnectedCallback(&onMqttConnectedBridge, this);
     m_mqtt.setDataCallback(&onMqttDataReceivedBridge, this);
 
@@ -132,7 +131,6 @@ void MqttBridge::stop() {
     m_mqtt.setConnectedCallback(nullptr, nullptr);
     m_mqtt.setDataCallback(nullptr, nullptr);
     m_ota.setProgressCallback(nullptr, nullptr);
-    m_ota.setVersionCallback(nullptr, nullptr);
 
     for (int i = 0; i < 50 && m_taskHandle.load(std::memory_order_acquire) != nullptr; ++i) {
         vTaskDelay(pdMS_TO_TICKS(10));
@@ -191,8 +189,7 @@ void MqttBridge::onMqttConnectedBridge(void* ctx) {
         "/config/bus/initialize",
         "/config/input_device/initialize",
         "/config/discovery/publish",
-        "/update/check",
-        "/update/install",
+        "/ota/update",
     };
 
     char topicBuf[128];
@@ -201,10 +198,10 @@ void MqttBridge::onMqttConnectedBridge(void* ctx) {
         self->m_mqtt.subscribe(topicBuf);
     }
 
-    const auto otaInfo = self->m_ota.getVersionInfo();
-    if (otaInfo.lastCheckTsSec > 0) {
-        self->publishOtaState(otaInfo.latestVersion.c_str(), otaInfo.releaseUrl.c_str(), false, 0);
-    }
+    const auto otaSnap = self->m_ota.getSnapshot();
+    const bool retain = (otaSnap.status == OtaStatus::Idle || otaSnap.status == OtaStatus::Success);
+    const char* msg = (otaSnap.status == OtaStatus::Failed) ? otaSnap.lastError.c_str() : "";
+    self->publishOtaStatus(otaSnap.status, otaSnap.percentage, msg, retain);
 
     if (cfg->hassDiscoveryEnabled) {
         char haStatusTopic[64];
@@ -287,9 +284,8 @@ void MqttBridge::publishGroupStateInternal(const GroupStateChangeEvent& event) c
 
 void MqttBridge::onOtaProgressChanged(const OtaProgressEvent& event, void* ctx) {
     const auto* self = static_cast<MqttBridge*>(ctx);
-    const auto otaInfo = self->m_ota.getVersionInfo();
-    const bool inProgress = (event.status == OtaStatus::InProgress);
-    self->publishOtaState(otaInfo.latestVersion.c_str(), otaInfo.releaseUrl.c_str(), inProgress, event.percentage);
+    const bool retain = (event.status == OtaStatus::Success || event.status == OtaStatus::Idle);
+    self->publishOtaStatus(event.status, event.percentage, event.stepDescription, retain);
 }
 
 void MqttBridge::replayAllCachedStates() const {
@@ -615,10 +611,8 @@ void MqttBridge::routeIncomingCommand(std::string_view topic, std::string_view p
         publishHomeAssistantDiscovery();
     } else if (subTopic == "/cmd/sync") {
         handleSyncCommand(payload);
-    } else if (subTopic == "/update/check") {
-        handleOtaCommand(payload, false);
-    } else if (subTopic == "/update/install") {
-        handleOtaCommand(payload, true);
+    } else if (subTopic == "/ota/update") {
+        handleOtaCommand(payload);
     } else if (subTopic == "/cmd/query") {
         ESP_LOGI(TAG, "External query command received, replaying state cache...");
         replayAllCachedStates();
@@ -1007,33 +1001,31 @@ void MqttBridge::handleSyncCommand(std::string_view payload) const {
     }
 }
 
-void MqttBridge::onOtaVersionReceived(const OtaVersionInfo& info, void* ctx) {
-    const auto* self = static_cast<MqttBridge*>(ctx);
-    self->publishOtaState(info.latestVersion.c_str(), info.releaseUrl.c_str(), false, 0);
-}
-
-void MqttBridge::publishOtaState(const char* latestVersion, const char* releaseUrl, const bool inProgress,
-                                 const uint8_t pct) const {
-    char topic[128];
-    snprintf(topic, sizeof(topic), "%s/update/state", m_baseTopic.c_str());
-
-    const auto otaInfo = m_ota.getVersionInfo();
-    JsonDocument doc;
-    doc["installed_version"] = DALIMQTT_VERSION;
-    doc["latest_version"] = (latestVersion && strlen(latestVersion) > 0) ? latestVersion : DALIMQTT_VERSION;
-    doc["update_available"] = otaInfo.updateAvailable;
-    doc["in_progress"] = inProgress;
-
-    if (inProgress) {
-        doc["update_percentage"] = pct;
+void MqttBridge::publishOtaStatus(const OtaStatus status, const uint8_t pct, const char* message,
+                                  const bool retain) const {
+    if (!m_mqtt.isConnected()) {
+        return;
     }
-    if (releaseUrl && strlen(releaseUrl) > 0) {
-        doc["release_url"] = releaseUrl;
+    char topic[128];
+    snprintf(topic, sizeof(topic), "%s/ota/status", m_baseTopic.c_str());
+
+    const auto snap = m_ota.getSnapshot();
+    JsonDocument doc;
+    doc["status"] = (status == OtaStatus::InProgress) ? "in_progress"
+                    : (status == OtaStatus::Success)  ? "success"
+                    : (status == OtaStatus::Failed)   ? "failed"
+                                                      : "idle";
+    doc["version"] = DALIMQTT_VERSION;
+    doc["partition"] = snap.runningPartition.c_str();
+    doc["pending_verify"] = snap.pendingVerify;
+    doc["percentage"] = pct;
+    if (message && message[0] != '\0') {
+        doc["message"] = message;
     }
 
     char payload[256];
     serializeJson(doc, payload, sizeof(payload));
-    m_mqtt.publish(topic, payload, 0, true);
+    m_mqtt.publish(topic, payload, 0, retain);
 }
 
 void MqttBridge::publishTelemetry() const {
@@ -1454,53 +1446,55 @@ void MqttBridge::publishAllDeviceGroups() const {
     }
 }
 
-void MqttBridge::handleOtaCommand(std::string_view payload, const bool isInstallTopic) const {
-    const auto cfg = m_config.get();
-
-    if (payload.empty() || payload == "INSTALL" || payload == "CHECK") {
-        if (isInstallTopic) {
-            ESP_LOGI(TAG, "MQTT command: install update");
-            m_ota.startUpdate(nullptr);
-        } else {
-            ESP_LOGI(TAG, "MQTT command: check for updates");
-            m_ota.checkForUpdateAsync(cfg->otaBaseUrl.c_str());
-        }
+void MqttBridge::handleOtaCommand(std::string_view payload) const {
+    if (m_ota.isUpdating()) {
+        ESP_LOGW(TAG, "Ignoring MQTT OTA command: update already in progress");
         return;
     }
 
+    while (!payload.empty() &&
+           (payload.front() == ' ' || payload.front() == '\t' || payload.front() == '\r' || payload.front() == '\n')) {
+        payload.remove_prefix(1);
+    }
+    while (!payload.empty() &&
+           (payload.back() == ' ' || payload.back() == '\t' || payload.back() == '\r' || payload.back() == '\n')) {
+        payload.remove_suffix(1);
+    }
+
+    if (payload.empty()) {
+        publishOtaStatus(OtaStatus::Failed, 0, "Empty OTA payload");
+        return;
+    }
+
+    std::string_view url;
+    std::string_view sha256;
     JsonDocument doc;
-    if (deserializeJson(doc, payload.data(), payload.size()) != DeserializationError::Ok) {
-        return;
-    }
 
-    const bool autoInstall = isInstallTopic || (doc["install"].is<bool>() && doc["install"].as<bool>());
-    const bool forceInstall = doc["force"].is<bool>() && doc["force"].as<bool>();
-
-    if (doc["manifest_url"].is<const char*>()) {
-        const char* manifestUrl = doc["manifest_url"].as<const char*>();
-        if (doc["save_url"].is<bool>() && doc["save_url"].as<bool>() &&
-            strlen(manifestUrl) <= cfg->otaBaseUrl.max_size()) {
-            auto newCfg = *cfg;
-            newCfg.otaBaseUrl = manifestUrl;
-            m_config.save(newCfg);
+    if (payload.starts_with("http://") || payload.starts_with("https://")) {
+        url = payload;
+    } else if (deserializeJson(doc, payload.data(), payload.size()) == DeserializationError::Ok &&
+               doc["url"].is<const char*>()) {
+        url = doc["url"].as<const char*>();
+        if (!doc["sha256"].isNull()) {
+            if (!doc["sha256"].is<const char*>()) {
+                publishOtaStatus(OtaStatus::Failed, 0, "Invalid sha256 field (expected hex string)");
+                return;
+            }
+            sha256 = doc["sha256"].as<const char*>();
         }
-        ESP_LOGI(TAG, "MQTT OTA: checking manifest URL '%s' (autoInstall=%d, force=%d)", manifestUrl, autoInstall,
-                 forceInstall);
-        m_ota.checkForUpdateAsync(manifestUrl, autoInstall, forceInstall);
+    } else {
+        publishOtaStatus(OtaStatus::Failed, 0, "Expected HTTP(S) URL or JSON {\"url\":...}");
         return;
     }
 
-    if (doc["version"].is<const char*>() || doc["tag_name"].is<const char*>() ||
-        doc["firmware_url"].is<const char*>() || doc["assets"].is<JsonArrayConst>()) {
-        ESP_LOGI(TAG, "MQTT OTA: applying inline manifest (autoInstall=%d, force=%d)", autoInstall, forceInstall);
-        m_ota.applyInlineManifest(doc, autoInstall, forceInstall);
-        return;
-    }
-
-    if (isInstallTopic && doc["url"].is<const char*>()) {
-        const char* directUrl = doc["url"].as<const char*>();
-        ESP_LOGI(TAG, "MQTT OTA: direct install from '%s'", directUrl);
-        m_ota.startUpdate(directUrl);
+    ESP_LOGI(TAG, "MQTT OTA update requested: %.*s", static_cast<int>(url.size()), url.data());
+    const esp_err_t err = m_ota.startFromUrl(url, sha256);
+    if (err == ESP_ERR_INVALID_STATE) {
+        ESP_LOGW(TAG, "Ignoring MQTT OTA command: update already in progress");
+    } else if (err == ESP_ERR_INVALID_ARG) {
+        publishOtaStatus(OtaStatus::Failed, 0, "Invalid OTA URL or SHA-256");
+    } else if (err != ESP_OK) {
+        publishOtaStatus(OtaStatus::Failed, 0, "Failed to start OTA update");
     }
 }
 } // namespace daliMQTT

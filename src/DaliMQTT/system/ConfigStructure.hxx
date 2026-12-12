@@ -33,11 +33,9 @@ struct ConfigStructure {
 
     std::array<BusHardwareConfig, 1> buses{};
 
-    etl::string<128> otaBaseUrl{};
     etl::string<64> syslogServer{};
     bool syslogEnabled{false};
 
-    uint8_t otaCheckIntervalDays{};
     uint32_t telemetryIntervalSec{};
     uint32_t daliPollIntervalMs{300000};
 

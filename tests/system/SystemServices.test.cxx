@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <unity.h>
-#include <ArduinoJson.h>
+#include <array>
 #include "system/SystemScheduler.hxx"
 #include "system/SystemControls.hxx"
 #include "system/OtaService.hxx"
@@ -14,16 +14,13 @@ static void test_system_scheduler_precision() {
 
     int telemCount = 0;
     int busHealthCount = 0;
-    int otaCount = 0;
 
     scheduler.setTelemetryCallback([](void* ctx) { (*static_cast<int*>(ctx))++; }, &telemCount, 60);
     scheduler.setBusHealthCallback([](void* ctx) { (*static_cast<int*>(ctx))++; }, &busHealthCount, 10);
-    scheduler.setOtaCheckCallback([](void* ctx) { (*static_cast<int*>(ctx))++; }, &otaCount, 172800);
 
     scheduler.tick(0);
     TEST_ASSERT_EQUAL_INT(0, telemCount);
     TEST_ASSERT_EQUAL_INT(0, busHealthCount);
-    TEST_ASSERT_EQUAL_INT(0, otaCount);
 
     scheduler.tick(10);
     TEST_ASSERT_EQUAL_INT(0, telemCount);
@@ -42,39 +39,48 @@ static void test_system_scheduler_precision() {
 
     scheduler.tick(60);
     TEST_ASSERT_EQUAL_INT(1, telemCount);
-
-    scheduler.tick(172800);
-    TEST_ASSERT_EQUAL_INT(1, otaCount);
 }
 
-static void test_ota_manifest_json_parsing() {
-    const char* validGithubJson = R"({
-        "tag_name": "v0.16.2",
-        "html_url": "https://github.com/company/repo/releases/tag/v0.16.2",
-        "assets": [
-            {
-                "name": "firmware.bin",
-                "browser_download_url": "https://github.com/company/repo/releases/download/v0.16.2/firmware.bin"
-            }
-        ]
-    })";
+static void test_ota_validation_helpers() {
+    std::array<uint8_t, 32> digest{};
+    TEST_ASSERT_TRUE(OtaService::parseHexSha256(
+        "0123456789abcdefABCDEF01234567890123456789abcdefABCDEF0123456789", digest));
+    TEST_ASSERT_EQUAL_HEX8(0x01, digest[0]);
+    TEST_ASSERT_EQUAL_HEX8(0x23, digest[1]);
+    TEST_ASSERT_EQUAL_HEX8(0xAB, digest[8]);
+    TEST_ASSERT_EQUAL_HEX8(0x89, digest[31]);
 
-    JsonDocument doc;
-    DeserializationError err = deserializeJson(doc, validGithubJson);
-    TEST_ASSERT_TRUE(err == DeserializationError::Ok);
+    TEST_ASSERT_FALSE(OtaService::parseHexSha256("1234", digest));
+    TEST_ASSERT_FALSE(OtaService::parseHexSha256(
+        "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz", digest));
 
-    std::string_view tag = doc["tag_name"].as<const char*>();
-    if (tag.starts_with("v") || tag.starts_with("V")) {
-        tag.remove_prefix(1);
-    }
-    TEST_ASSERT_EQUAL_STRING("0.16.2", std::string(tag).c_str());
+    TEST_ASSERT_TRUE(OtaService::isValidHttpUrl("http://192.168.1.10:8000/daliMQTT.bin"));
+    TEST_ASSERT_TRUE(OtaService::isValidHttpUrl("https://example.com/fw.bin"));
+    TEST_ASSERT_FALSE(OtaService::isValidHttpUrl("ftp://example.com/fw.bin"));
+    TEST_ASSERT_FALSE(OtaService::isValidHttpUrl("http://192.168.1.10/fw.bin\r\nX-Test: 1"));
+    TEST_ASSERT_FALSE(OtaService::isValidHttpUrl("http://192.168.1.10/my fw.bin"));
+    TEST_ASSERT_FALSE(OtaService::isValidHttpUrl("http://"));
+    TEST_ASSERT_FALSE(OtaService::isValidHttpUrl(""));
+}
 
-    const char* currentVer = "0.15.0";
-    TEST_ASSERT_TRUE(std::string(tag) != currentVer);
+static void test_ota_session_state_guards() {
+    OtaService ota;
+    TEST_ASSERT_FALSE(ota.isUpdating());
+    TEST_ASSERT_EQUAL(OtaStatus::Idle, ota.getStatus());
 
-    JsonDocument badDoc;
-    DeserializationError badErr = deserializeJson(badDoc, "{ bad_json: ... ");
-    TEST_ASSERT_TRUE(badErr != DeserializationError::Ok);
+    const uint8_t dummy[16]{};
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, ota.writeChunk(dummy, sizeof(dummy)));
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, ota.finishSession(false));
+
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, ota.beginSession(64));
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_SIZE, ota.beginSession(16U * 1024U * 1024U));
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, ota.beginSession(4096, "bad_sha256"));
+
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, ota.startFromUrl("ftp://invalid/fw.bin"));
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG, ota.startFromUrl("http://127.0.0.1/fw.bin", "short"));
+
+    const auto snap = ota.getSnapshot();
+    TEST_ASSERT_FALSE(snap.runningPartition.empty());
 }
 
 static void test_syslog_packet_framing() {
@@ -96,6 +102,7 @@ static void test_syslog_packet_framing() {
 
 void run_system_services_and_ota_tests() {
     RUN_TEST(test_system_scheduler_precision);
-    RUN_TEST(test_ota_manifest_json_parsing);
+    RUN_TEST(test_ota_validation_helpers);
+    RUN_TEST(test_ota_session_state_guards);
     RUN_TEST(test_syslog_packet_framing);
 }

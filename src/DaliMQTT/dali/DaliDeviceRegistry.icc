@@ -10,6 +10,10 @@ inline void DaliDeviceRegistry::setPollIntervalMs(const uint32_t intervalMs) noe
     m_pollIntervalMs.store(std::max<uint32_t>(500, intervalMs), std::memory_order_relaxed);
 }
 
+inline void DaliDeviceRegistry::setPaused(const bool paused) noexcept {
+    m_paused.store(paused, std::memory_order_release);
+}
+
 inline size_t DaliDeviceRegistry::getDeviceCount() const noexcept {
     std::lock_guard<std::mutex> lock(m_registryMutex);
     return m_devices.size();
@@ -103,6 +107,9 @@ inline void DaliDeviceRegistry::setDeviceAttributesCallback(DeviceAttributesCall
 }
 
 inline bool DaliDeviceRegistry::tryBeginOperation(const DaliOperationStatus op) noexcept {
+    if (m_paused.load(std::memory_order_acquire)) {
+        return false;
+    }
     auto expected = DaliOperationStatus::Idle;
     return m_operationStatus.compare_exchange_strong(expected, op, std::memory_order_acq_rel);
 }

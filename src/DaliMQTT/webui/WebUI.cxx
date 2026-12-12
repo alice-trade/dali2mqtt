@@ -42,6 +42,7 @@ esp_err_t WebUI::start() {
     config.uri_match_fn = httpd_uri_match_wildcard;
     config.max_uri_handlers = 23;
     config.stack_size = 10240;
+    config.recv_wait_timeout = 10;
     config.lru_purge_enable = true;
 
     ESP_RETURN_ON_ERROR(httpd_start(&m_serverHandle, &config), TAG, "HTTP Server start failed");
@@ -63,8 +64,7 @@ esp_err_t WebUI::start() {
         {"/api/dali/groups/refresh", HTTP_POST, ApiHandlers::refreshDaliGroups, &m_apiCtx},
         {"/api/dali/scenes", HTTP_GET, ApiHandlers::getDaliScenes, &m_apiCtx},
         {"/api/dali/scenes", HTTP_POST, ApiHandlers::setDaliScenes, &m_apiCtx},
-        {"/api/ota/check", HTTP_POST, ApiHandlers::triggerOtaCheck, &m_apiCtx},
-        {"/api/ota/install", HTTP_POST, ApiHandlers::triggerOtaInstall, &m_apiCtx},
+        {"/api/ota/upload", HTTP_POST, ApiHandlers::uploadOtaFirmware, &m_apiCtx},
         {"/*", HTTP_GET, staticFileGetHandler, &m_apiCtx}};
 
     for (const auto& route : apiRoutes) {

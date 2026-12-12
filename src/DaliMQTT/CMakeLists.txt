@@ -70,6 +70,7 @@ target_link_libraries(DaliMQTT-Core PUBLIC
         idf::esp-mqtt-src
         idf::mdns
         idf::cxx
-        idf::esp_https_ota
+        idf::esp_http_client
+        idf::mbedtls
         idf::app_update
 )

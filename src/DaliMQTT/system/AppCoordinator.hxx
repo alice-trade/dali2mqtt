@@ -62,7 +62,7 @@ class AppCoordinator {
     static void onMqttDisconnectedEntry(void* ctx);
     static void onMinuteTelemetry(void* ctx);
     static void onBusHealthCheck(void* ctx);
-    static void onOtaCheck(void* ctx);
+    static void onOtaActivityChanged(bool active, void* ctx);
 
     Dependencies m_deps;
     std::atomic<AppState> m_state{AppState::Uninitialized};

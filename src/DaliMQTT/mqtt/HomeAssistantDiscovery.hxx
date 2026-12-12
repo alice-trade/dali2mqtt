@@ -23,7 +23,6 @@ class HomeAssistantDiscovery {
                       const JsonObjectConst* customNames = nullptr) const;
     void publishGroup(uint8_t busId, uint8_t groupId, const ConfigStructure& config) const;
     void publishSceneSelector(uint8_t busId, const ConfigStructure& config) const;
-    void publishOtaUpdateEntity(const ConfigStructure& config) const;
 
   private:
     MqttClient& m_mqtt;

@@ -63,8 +63,6 @@ void ConfigJson::serialize(const ConfigStructure& cfg, JsonDocument& doc, const 
 
     doc["dali_poll_interval_ms"] = cfg.daliPollIntervalMs;
     doc["telemetry_interval_sec"] = cfg.telemetryIntervalSec;
-    doc["ota_check_interval_days"] = cfg.otaCheckIntervalDays;
-    doc["ota_url"] = cfg.otaBaseUrl.c_str();
 
     doc["hass_discovery_enabled"] = cfg.hassDiscoveryEnabled;
     doc["hass_discovery_prefix"] = cfg.hassDiscoveryPrefix.c_str();
@@ -135,9 +133,6 @@ ConfigApplyResult ConfigJson::apply(const JsonDocument& doc, ConfigStructure& ta
         }
     }
 
-    if (!assignStringSafe(target.otaBaseUrl, getString("ota_url"), "ota_url", res, false))
-        return res;
-
     if (!assignStringSafe(target.syslogServer, getString("syslog_server"), "syslog_server", res))
         return res;
 
@@ -151,13 +146,6 @@ ConfigApplyResult ConfigJson::apply(const JsonDocument& doc, ConfigStructure& ta
         const uint32_t newTelem = doc["telemetry_interval_sec"].as<uint32_t>();
         if (target.telemetryIntervalSec != newTelem) {
             target.telemetryIntervalSec = newTelem;
-            res.requiresReboot = true;
-        }
-    }
-    if (doc["ota_check_interval_days"].is<int>()) {
-        const uint8_t newDays = static_cast<uint8_t>(std::clamp(doc["ota_check_interval_days"].as<int>(), 0, 90));
-        if (target.otaCheckIntervalDays != newDays) {
-            target.otaCheckIntervalDays = newDays;
             res.requiresReboot = true;
         }
     }

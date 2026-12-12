@@ -30,8 +30,8 @@ set(PLATFORM_MODULES
         esp_ringbuf
         hal
         esp_netif
-        esp_https_ota
         app_update
+        mbedtls
         nvs_flash
         esp_timer
         Kconfig

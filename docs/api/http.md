@@ -28,11 +28,10 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
       "configured": true,
       "ota": {
         "installed_version": "0.16.0",
-        "latest_version": "0.16.0",
-        "update_available": false,
-        "release_url": "",
+        "running_partition": "ota_0",
+        "pending_verify": false,
         "is_updating": false,
-        "is_checking": false,
+        "percentage": 0,
         "status": "idle"
       }
     }
@@ -61,8 +60,6 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
       "has_http_pass": true,
       "dali_poll_interval_ms": 300000,
       "telemetry_interval_sec": 60,
-      "ota_check_interval_days": 3,
-      "ota_url": "https://api.github.com/repos/alice-trade/dali2mqtt/releases/latest",
       "hass_discovery_enabled": true,
       "hass_discovery_prefix": "homeassistant",
       "syslog_server": "",
@@ -80,7 +77,7 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
 
 ### Set Configuration
 *   **POST** `/api/config`
-*   **Payload:** JSON object with any subset of configuration fields (`wifi_ssid`, `wifi_password`, `mqtt_uri`, `mqtt_user`, `mqtt_pass`, `mqtt_base_topic`, `mqtt_ca_cert`, `client_id`, `http_domain`, `http_user`, `http_pass`, `dali_poll_interval_ms`, `telemetry_interval_sec`, `ota_check_interval_days`, `ota_url`, `hass_discovery_enabled`, `hass_discovery_prefix`, `syslog_enabled`, `syslog_server`, `raw_monitor_enabled`, `buses`).
+*   **Payload:** JSON object with any subset of configuration fields (`wifi_ssid`, `wifi_password`, `mqtt_uri`, `mqtt_user`, `mqtt_pass`, `mqtt_base_topic`, `mqtt_ca_cert`, `client_id`, `http_domain`, `http_user`, `http_pass`, `dali_poll_interval_ms`, `telemetry_interval_sec`, `hass_discovery_enabled`, `hass_discovery_prefix`, `syslog_enabled`, `syslog_server`, `raw_monitor_enabled`, `buses`).
 *   **Response (`200 OK`):**
     ```json
     {
@@ -89,7 +86,7 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
       "message": "Settings saved successfully."
     }
     ```
-*   **Note:** Modifying network credentials, MQTT connection parameters, Client ID, OTA check interval, raw monitor mode, or DALI RX/TX GPIO pins automatically triggers a device reboot. Updating polling intervals or WebUI credentials applies immediately without rebooting.
+*   **Note:** Modifying network credentials, MQTT connection parameters, Client ID, raw monitor mode, or DALI RX/TX GPIO pins automatically triggers a device reboot. Updating polling intervals or WebUI credentials applies immediately without rebooting.
 
 ---
 
@@ -206,18 +203,18 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
 
 ## OTA Firmware Update
 
-### Check for Updates
-*   **POST** `/api/ota/check`
-*   **Description:** Asynchronously fetches the release manifest from the configured `ota_url` and updates `ota` status in `/api/info`.
-*   **Response:** `200 OK` (`{"status":"ok","message":"Update check initiated"}`) or `409 Conflict`.
-
-### Install Update
-*   **POST** `/api/ota/install`
-*   **Description:** Starts an HTTPS OTA firmware update and reboots upon completion.
-*   **Payload (optional):**
+### Upload Firmware
+*   **POST** `/api/ota/upload`
+*   **Description:** Streams a raw `.bin` firmware image into the inactive OTA partition, validates the image header/checksum, and reboots upon completion.
+*   **Headers:**
+    -   `Content-Type: application/octet-stream`
+    -   `X-Firmware-SHA256` *(optional)*: Expected 64-character hex SHA-256 digest of the binary.
+*   **Response (`200 OK`):**
     ```json
     {
-      "url": "https://example.com/daliMQTT.bin"
+      "status": "ok",
+      "reboot": true,
+      "message": "Firmware uploaded. Rebooting..."
     }
     ```
-    If `url` is omitted or empty, the bridge installs the `firmware_url` discovered during the last `/api/ota/check`.
+    Returns `400 Bad Request` on invalid image/checksum, `409 Conflict` if an update is already running, or `413 Payload Too Large` if the binary exceeds partition size.

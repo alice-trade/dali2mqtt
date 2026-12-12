@@ -888,7 +888,7 @@ void DaliDeviceRegistry::pollTaskRunner(void* arg) {
     ESP_LOGI(TAG, "DALI Polling task running");
 
     while (true) {
-        if (m_scanCommissionActive.load(std::memory_order_relaxed)) {
+        if (m_scanCommissionActive.load(std::memory_order_relaxed) || m_paused.load(std::memory_order_acquire)) {
             vTaskDelay(pdMS_TO_TICKS(200));
             continue;
         }

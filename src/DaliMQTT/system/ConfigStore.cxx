@@ -73,7 +73,6 @@ esp_err_t ConfigStore::load() {
         readStr("http_domain", cfg->httpDomain);
         readStr("http_user", cfg->httpUser);
         readStr("http_pass", cfg->httpPass);
-        readStr("ota_url", cfg->otaBaseUrl);
         readStr("syslog_srv", cfg->syslogServer);
         readStr("ha_prefix", cfg->hassDiscoveryPrefix);
 
@@ -110,7 +109,6 @@ esp_err_t ConfigStore::load() {
         }
 
         nvs_get_u32(nvs.get(), "telem_sec", &cfg->telemetryIntervalSec);
-        nvs_get_u8(nvs.get(), "ota_days", &cfg->otaCheckIntervalDays);
         nvs_get_i8(nvs.get(), "b0_rx", &cfg->buses[0].rxPin);
         nvs_get_i8(nvs.get(), "b0_tx", &cfg->buses[0].txPin);
     }
@@ -149,7 +147,6 @@ esp_err_t ConfigStore::save(const ConfigStructure& newConfig) {
     writeStr("http_domain", newConfig.httpDomain);
     writeStr("http_user", newConfig.httpUser);
     writeStr("http_pass", newConfig.httpPass);
-    writeStr("ota_url", newConfig.otaBaseUrl);
     writeStr("syslog_srv", newConfig.syslogServer);
     writeStr("ha_prefix", newConfig.hassDiscoveryPrefix);
 
@@ -158,7 +155,6 @@ esp_err_t ConfigStore::save(const ConfigStructure& newConfig) {
     nvs_set_u8(nvs.get(), "hass_disc", newConfig.hassDiscoveryEnabled ? 1 : 0);
     nvs_set_u8(nvs.get(), "syslog_en", newConfig.syslogEnabled ? 1 : 0);
     nvs_set_u8(nvs.get(), "raw_mon", newConfig.rawMonitorEnabled ? 1 : 0);
-    nvs_set_u8(nvs.get(), "ota_days", newConfig.otaCheckIntervalDays);
 
     nvs_set_u32(nvs.get(), "dali_poll", newConfig.daliPollIntervalMs);
     nvs_set_u32(nvs.get(), "telem_sec", newConfig.telemetryIntervalSec);

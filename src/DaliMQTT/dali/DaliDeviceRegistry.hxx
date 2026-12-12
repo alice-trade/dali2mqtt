@@ -82,6 +82,7 @@ class DaliDeviceRegistry {
     void start();
 
     inline void setPollIntervalMs(uint32_t intervalMs) noexcept;
+    inline void setPaused(bool paused) noexcept;
     [[nodiscard]] inline bool tryBeginOperation(DaliOperationStatus op) noexcept;
     inline void endOperation() noexcept;
     [[nodiscard]] inline DaliOperationStatus getOperationStatus() const noexcept;
@@ -213,6 +214,7 @@ class DaliDeviceRegistry {
     DeviceStateCallback m_deviceStateCb{nullptr};
     void* m_deviceStateCtx{nullptr};
     mutable std::atomic<bool> m_scanCommissionActive{false};
+    std::atomic<bool> m_paused{false};
     std::atomic<uint32_t> m_pollIntervalMs{CONFIG_DALI2MQTT_DALI_DEFAULT_POLL_INTERVAL_MS};
     std::atomic<DaliOperationStatus> m_operationStatus{DaliOperationStatus::Idle};
 

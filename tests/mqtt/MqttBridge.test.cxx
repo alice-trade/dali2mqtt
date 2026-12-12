@@ -69,7 +69,6 @@ static void test_ha_discovery_light_payload() {
     disc.publishLight(gear, cfg);
     disc.publishGroup(0, 3, cfg);
     disc.publishSceneSelector(0, cfg);
-    disc.publishOtaUpdateEntity(cfg);
 }
 
 void run_mqtt_and_bridge_tests() {

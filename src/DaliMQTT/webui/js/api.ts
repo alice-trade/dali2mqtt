@@ -88,10 +88,18 @@ export const api = {
     async getDaliScene(sceneId: number) {
         return await apiClient.get(`/api/dali/scenes?id=${sceneId}`);
     },
-    async checkOta() {
-        return await apiClient.post('/api/ota/check');
-    },
-    async triggerSystemOta(url?: string) {
-        return await apiClient.post('/api/ota/install', {url});
+    async uploadFirmware(file: File, onProgress?: (percent: number) => void) {
+        return await apiClient.post('/api/ota/upload', file, {
+            timeout: 0,
+            headers: {
+                'Content-Type': 'application/octet-stream',
+            },
+            onUploadProgress: (evt) => {
+                if (onProgress && evt.total) {
+                    const pct = Math.min(100, Math.round((evt.loaded * 100) / evt.total));
+                    onProgress(pct);
+                }
+            },
+        });
     }
 };

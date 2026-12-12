@@ -36,8 +36,6 @@ Configuration is persisted in NVS on the ESP32. You can view and modify settings
 | `telemetry_interval_sec` | `60` | Interval (in seconds) for publishing periodic bridge telemetry (`ip_addr`). |
 | `syslog_enabled` | `false` | Enable forwarding ESP-IDF logs over UDP port 514 to a remote Syslog server. |
 | `syslog_server` | `""` | IPv4 address or hostname of the remote Syslog server. |
-| `ota_url` | `""` | JSON manifest URL (e.g., GitHub Releases API endpoint) for OTA update checks. |
-| `ota_check_interval_days` | `3` | Interval in days (`0`–`90`) for automatic background OTA update checks (`0` disables auto-check). |
 
 ---
 

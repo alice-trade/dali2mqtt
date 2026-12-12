@@ -258,7 +258,7 @@ The updated group mask is published to `{base_topic}/light/{long_address}/groups
 *   `{base}/ip_addr`, `{base}/version`, `{base}/build_time` — Bridge metadata.
 *   `{base}/config/get`, `{base}/config/set` — Read or update bridge configuration via JSON.
 *   `{base}/config/bus/scan`, `{base}/config/bus/initialize`, `{base}/config/input_device/initialize` — Trigger non-destructive scan or commissioning (status reported on `{base}/config/bus/sync_status`).
-*   `{base}/update/check`, `{base}/update/install` — OTA firmware update control (status on `{base}/update/state`).
+*   `{base}/ota/update` — Trigger OTA firmware download from an HTTP/HTTPS URL (plain URL string or `{"url":"...","sha256":"..."}`; status reported on `{base}/ota/status`).
 
 ## Development and Testing
 

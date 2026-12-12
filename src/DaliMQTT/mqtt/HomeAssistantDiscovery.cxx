@@ -49,8 +49,6 @@ void HomeAssistantDiscovery::publishAll(const ConfigStructure& config) const {
         publishSceneSelector(b, config);
     }
 
-    publishOtaUpdateEntity(config);
-
     ESP_LOGI(TAG, "Home Assistant Discovery published successfully.");
 }
 
@@ -247,33 +245,4 @@ void HomeAssistantDiscovery::publishSceneSelector(const uint8_t busId, const Con
     m_mqtt.publish(discTopic, m_payloadBuf, 1, true);
 }
 
-void HomeAssistantDiscovery::publishOtaUpdateEntity(const ConfigStructure& config) const {
-    char uniqueId[64];
-    snprintf(uniqueId, sizeof(uniqueId), "dali_%s_fw_update", config.clientId.c_str());
-
-    char discTopic[128];
-    snprintf(discTopic, sizeof(discTopic), "%s/update/%s/config", config.hassDiscoveryPrefix.c_str(), uniqueId);
-
-    char stateTopic[128], cmdTopic[128];
-    snprintf(stateTopic, sizeof(stateTopic), "%s/update/state", config.mqttBaseTopic.c_str());
-    snprintf(cmdTopic, sizeof(cmdTopic), "%s/update/install", config.mqttBaseTopic.c_str());
-
-    JsonDocument doc;
-    doc["name"] = "Firmware Update";
-    doc["unique_id"] = uniqueId;
-    doc["device_class"] = "firmware";
-    doc["state_topic"] = stateTopic;
-    doc["command_topic"] = cmdTopic;
-
-    const JsonObject devObj = doc["device"].to<JsonObject>();
-    devObj["identifiers"].add(config.clientId.c_str());
-    devObj["name"] = config.clientId.c_str();
-    devObj["sw_version"] = DALIMQTT_VERSION;
-    devObj["model"] = "ESP32 DALI Bridge";
-    devObj["manufacturer"] = "Alice-Trade";
-
-    std::lock_guard<std::mutex> lock(m_bufMutex);
-    serializeJson(doc, m_payloadBuf, sizeof(m_payloadBuf));
-    m_mqtt.publish(discTopic, m_payloadBuf, 1, true);
-}
 } // namespace daliMQTT

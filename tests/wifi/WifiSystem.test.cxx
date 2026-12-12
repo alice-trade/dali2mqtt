@@ -40,11 +40,9 @@ static void test_system_scheduler_intervals() {
 
     int telemCalls = 0;
     int healthCalls = 0;
-    int otaCalls = 0;
 
     scheduler.setTelemetryCallback([](void* ctx) { (*static_cast<int*>(ctx))++; }, &telemCalls, 60);
     scheduler.setBusHealthCallback([](void* ctx) { (*static_cast<int*>(ctx))++; }, &healthCalls, 300);
-    scheduler.setOtaCheckCallback([](void* ctx) { (*static_cast<int*>(ctx))++; }, &otaCalls, 86400);
 
     scheduler.tick(0);
     TEST_ASSERT_EQUAL_INT(0, telemCalls);
@@ -59,12 +57,6 @@ static void test_system_scheduler_intervals() {
     scheduler.tick(300);
     TEST_ASSERT_EQUAL_INT(3, telemCalls);
     TEST_ASSERT_EQUAL_INT(1, healthCalls);
-    TEST_ASSERT_EQUAL_INT(0, otaCalls);
-
-    scheduler.tick(86400);
-    TEST_ASSERT_EQUAL_INT(4, telemCalls);
-    TEST_ASSERT_EQUAL_INT(2, healthCalls);
-    TEST_ASSERT_EQUAL_INT(1, otaCalls);
 }
 
 void run_wifi_and_system_tests() {

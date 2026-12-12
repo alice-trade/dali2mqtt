@@ -31,8 +31,6 @@ interface ConfigData {
   has_http_pass?: boolean;
   syslog_server?: string;
   syslog_enabled?: boolean;
-  ota_url?: string;
-  ota_check_interval_days?: number;
   dali_poll_interval_ms?: number;
   buses?: DaliBusConfig[];
   hass_discovery_enabled?: boolean;
@@ -42,12 +40,12 @@ interface ConfigData {
 
 interface OtaState {
   installed_version: string;
-  latest_version: string;
-  update_available: boolean;
-  release_url: string;
+  running_partition?: string;
+  pending_verify?: boolean;
   is_updating: boolean;
-  is_checking?: boolean;
   status?: string;
+  percentage?: number;
+  last_error?: string;
 }
 
 const props = defineProps<{
@@ -61,8 +59,6 @@ const config = ref<ConfigData>({
   mqtt_ca_cert: '',
   client_id: '',
   mqtt_base_topic: '',
-  ota_url: '',
-  ota_check_interval_days: 3,
   http_domain: '',
   http_user: '',
   syslog_server: '',
@@ -76,12 +72,12 @@ const config = ref<ConfigData>({
 
 const otaInfo = ref<OtaState>({
   installed_version: '',
-  latest_version: '',
-  update_available: false,
-  release_url: '',
+  running_partition: '',
+  pending_verify: false,
   is_updating: false,
-  is_checking: false,
   status: 'idle',
+  percentage: 0,
+  last_error: '',
 });
 
 const daliPollSeconds = ref(200.0);
@@ -90,13 +86,12 @@ const loading = ref(true);
 const message = ref('');
 const isError = ref(false);
 
-const otaChecking = ref(false);
+const selectedFirmwareFile = ref<File | null>(null);
+const uploadProgress = ref(0);
 const otaUpdating = ref(false);
 const otaError = ref(false);
 const otaStatusText = ref('');
-const customOtaUrl = ref('');
 let otaProgressTimer: ReturnType<typeof setInterval> | undefined;
-let otaCheckTimer: ReturnType<typeof setInterval> | undefined;
 let otaReconnectTimer: ReturnType<typeof setInterval> | undefined;
 let rebootDelayTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -133,9 +128,6 @@ const loadConfig = async (preserveMessage: boolean = false) => {
     if (config.value.dali_poll_interval_ms) {
       daliPollSeconds.value = config.value.dali_poll_interval_ms / 1000.0;
     }
-    if (config.value.ota_check_interval_days === undefined) {
-      config.value.ota_check_interval_days = 3;
-    }
     if (infoRes.data.ota) {
       otaInfo.value = infoRes.data.ota;
       if (otaInfo.value.is_updating) {
@@ -150,76 +142,45 @@ const loadConfig = async (preserveMessage: boolean = false) => {
   }
 };
 
-const toggleAutoOta = (enabled: boolean) => {
-  config.value.ota_check_interval_days = enabled ? 3 : 0;
-};
-
-const handleCheckOta = async () => {
-  if (otaCheckTimer !== undefined) {
-    clearInterval(otaCheckTimer);
-    otaCheckTimer = undefined;
-  }
-  otaChecking.value = true;
+const handleFirmwareFileSelect = (event: Event) => {
+  const target = event.target as HTMLInputElement;
   otaError.value = false;
-  otaStatusText.value = 'Checking for updates...';
-  try {
-    await api.checkOta();
-    let checks = 0;
-    otaCheckTimer = setInterval(async () => {
-      checks++;
-      try {
-        const infoRes = await api.getInfo();
-        if (infoRes.data.ota) {
-          otaInfo.value = infoRes.data.ota;
-        }
-        const stillChecking = Boolean(otaInfo.value.is_checking);
-        if (!stillChecking || checks >= 10) {
-          if (otaCheckTimer !== undefined) {
-            clearInterval(otaCheckTimer);
-            otaCheckTimer = undefined;
-          }
-          otaChecking.value = false;
-          otaError.value = stillChecking;
-          otaStatusText.value = stillChecking
-            ? 'Update check timed out. Please try again.'
-            : otaInfo.value.update_available
-              ? `Update available: ${otaInfo.value.latest_version}`
-              : 'Firmware is up to date.';
-        }
-      } catch {
-        if (otaCheckTimer !== undefined) {
-          clearInterval(otaCheckTimer);
-          otaCheckTimer = undefined;
-        }
-        otaChecking.value = false;
-      }
-    }, 1500);
-  } catch (e) {
-    otaChecking.value = false;
-    otaError.value = true;
-    otaStatusText.value = 'Failed to request update check.';
-  }
+  otaStatusText.value = '';
+  selectedFirmwareFile.value = target.files && target.files.length > 0 ? target.files[0] : null;
 };
 
-const handleStartOta = async (useCustomUrl: boolean = false) => {
-  const targetUrl = useCustomUrl ? customOtaUrl.value : '';
-  const promptTarget = useCustomUrl ? targetUrl : otaInfo.value.latest_version || 'latest version';
+const handleUploadFirmware = async () => {
+  const file = selectedFirmwareFile.value;
+  if (!file) {
+    return;
+  }
 
-  if (!confirm(`Flash firmware and WebUI assets (${promptTarget})? The bridge will reboot when completed.`)) {
+  if (!confirm(`Flash firmware "${file.name}" (${(file.size / 1024).toFixed(1)} KB)? The bridge will reboot when completed.`)) {
     return;
   }
 
   otaUpdating.value = true;
   otaError.value = false;
-  otaStatusText.value = 'Initiating download and flash procedure...';
+  uploadProgress.value = 0;
+  otaStatusText.value = 'Uploading and flashing firmware...';
 
   try {
-    await api.triggerSystemOta(targetUrl || undefined);
-    startOtaPolling();
-  } catch (e) {
+    await api.uploadFirmware(file, (pct) => {
+      uploadProgress.value = pct;
+      otaStatusText.value = pct < 100
+        ? `Uploading and flashing firmware (${pct}%)...`
+        : 'Verifying firmware image...';
+    });
+    uploadProgress.value = 100;
+    otaStatusText.value = 'Firmware flashed successfully! Device is rebooting...';
+    waitForDeviceReboot();
+  } catch (e: any) {
     otaUpdating.value = false;
     otaError.value = true;
-    otaStatusText.value = 'Failed to start firmware update. Check URL and connectivity.';
+    const serverMsg = typeof e?.response?.data === 'string'
+      ? e.response.data
+      : e?.response?.data?.message;
+    otaStatusText.value = serverMsg || 'Firmware upload failed. Verify the .bin file and try again.';
   }
 };
 
@@ -236,20 +197,21 @@ const startOtaPolling = () => {
         otaInfo.value = res.data.ota;
       }
       const status = otaInfo.value.status;
-      if (otaInfo.value.is_updating || status === 'in_progress' || status === 'verifying') {
-        otaStatusText.value = 'Writing firmware & WebUI filesystem to flash...';
-      } else if (status === 'failed') {
-        clearInterval(otaProgressTimer);
-        otaProgressTimer = undefined;
-        otaUpdating.value = false;
-        otaError.value = true;
-        otaStatusText.value = 'Firmware update failed. Check URL, TLS certificate, and connectivity.';
-      } else if (status === 'success') {
+      if (status === 'success') {
         clearInterval(otaProgressTimer);
         otaProgressTimer = undefined;
         otaError.value = false;
         otaStatusText.value = 'Update finalized successfully! Device is rebooting...';
         waitForDeviceReboot();
+      } else if (status === 'failed') {
+        clearInterval(otaProgressTimer);
+        otaProgressTimer = undefined;
+        otaUpdating.value = false;
+        otaError.value = true;
+        otaStatusText.value = otaInfo.value.last_error || 'Firmware update failed.';
+      } else if (otaInfo.value.is_updating || status === 'in_progress') {
+        uploadProgress.value = otaInfo.value.percentage ?? 0;
+        otaStatusText.value = `Flashing firmware (${uploadProgress.value}%)...`;
       } else {
         clearInterval(otaProgressTimer);
         otaProgressTimer = undefined;
@@ -336,11 +298,6 @@ const validateForm = (): boolean => {
     message.value = 'Bus Sync Interval is required.';
     return false;
   }
-  if (config.value.ota_check_interval_days !== undefined && config.value.ota_check_interval_days < 0) {
-    activeTab.value = 'logging';
-    message.value = 'OTA check interval must be positive or 0 (disabled).';
-    return false;
-  }
   return true;
 };
 
@@ -410,7 +367,6 @@ const saveConfig = async () => {
 onMounted(() => loadConfig());
 onUnmounted(() => {
   if (otaProgressTimer) clearInterval(otaProgressTimer);
-  if (otaCheckTimer) clearInterval(otaCheckTimer);
   if (otaReconnectTimer) clearInterval(otaReconnectTimer);
   if (rebootDelayTimer) clearTimeout(rebootDelayTimer);
 });
@@ -593,73 +549,45 @@ onUnmounted(() => {
             <div class="card-like ota-dashboard" style="margin-top: 1.5rem;">
               <header class="ota-header">
                 <div>
-                  <strong>Firmware Updates</strong>
+                  <strong>Firmware Update</strong>
                 </div>
                 <div class="version-badges">
-                  <span class="badge badge-installed">Current: {{ otaInfo.installed_version || 'v' + config.client_id }}</span>
-                  <span v-if="otaInfo.update_available" class="badge badge-update">Update: {{ otaInfo.latest_version }}</span>
-                  <span v-else-if="otaInfo.latest_version" class="badge badge-uptodate">Up to date</span>
+                  <span v-if="otaInfo.installed_version" class="badge badge-installed">v{{ otaInfo.installed_version }}</span>
+                  <span v-if="otaInfo.running_partition" class="badge badge-uptodate">{{ otaInfo.running_partition }}</span>
+                  <span v-if="otaInfo.pending_verify" class="badge badge-update">Pending verify</span>
                 </div>
               </header>
 
               <div v-if="otaUpdating || otaInfo.is_updating" class="ota-progress-zone">
-                <label>{{ otaStatusText || 'Flashing updates to memory...' }}</label>
-                <progress></progress>
-                <small class="muted-warning">⚠️ Do NOT disconnect power or reset the bridge during installation!</small>
+                <label>{{ otaStatusText || 'Flashing firmware to memory...' }}</label>
+                <progress :value="uploadProgress" max="100"></progress>
+                <small class="muted-warning">⚠️ Do not disconnect power during installation</small>
               </div>
 
               <div v-else class="ota-actions-grid">
-                <div class="grid">
-                  <button type="button"
-                          class="secondary outline"
-                          @click="handleCheckOta"
-                          :disabled="otaChecking || loading"
-                          :aria-busy="otaChecking">
-                    Check for Updates
-                  </button>
-                  <button v-if="otaInfo.update_available"
-                          type="button"
-                          class="contrast"
-                          @click="() => handleStartOta(false)"
-                          :disabled="otaUpdating || loading">
-                    Install {{ otaInfo.latest_version }}
-                  </button>
+                <label for="firmware_file">Firmware Binary</label>
+                <input type="file"
+                       id="firmware_file"
+                       accept=".bin,application/octet-stream"
+                       :disabled="otaUpdating || loading"
+                       @change="handleFirmwareFileSelect" />
+
+                <div v-if="selectedFirmwareFile" class="file-summary-card">
+                  <div class="file-info-row">
+                    <span>{{ selectedFirmwareFile.name }}</span>
+                    <span>{{ (selectedFirmwareFile.size / 1024).toFixed(1) }} KB</span>
+                  </div>
                 </div>
+
+                <button type="button"
+                        class="contrast manual-install-btn"
+                        @click="handleUploadFirmware"
+                        :disabled="!selectedFirmwareFile || otaUpdating || loading">
+                  Upload &amp; Flash Firmware
+                </button>
 
                 <div v-if="otaStatusText" class="ota-status-info">
                   <span :class="{ 'error-msg': otaError }">{{ otaStatusText }}</span>
-                  <a v-if="otaInfo.release_url" :href="otaInfo.release_url" target="_blank" rel="noopener noreferrer" class="release-link">
-                    Release Notes ↗
-                  </a>
-                </div>
-              </div>
-
-              <div class="ota-config-sub">
-                <label for="ota_url">OTA Manifest URL</label>
-                <input type="text" id="ota_url" v-model="config.ota_url" placeholder="https://api.github.com/repos/.../releases/latest">
-                <small>JSON manifest endpoint for automated background checks.</small>
-
-                <div class="grid" style="margin-top: 1rem;">
-                  <div>
-                    <label for="ota_auto_check">
-                      <input type="checkbox"
-                             id="ota_auto_check"
-                             role="switch"
-                             :checked="(config.ota_check_interval_days ?? 0) > 0"
-                             @change="toggleAutoOta(($event.target as HTMLInputElement).checked)" />
-                      <strong>Automatic Update Checks</strong>
-                    </label>
-                  </div>
-                  <div v-if="(config.ota_check_interval_days ?? 0) > 0">
-                    <label for="ota_interval">Check Interval (Days)</label>
-                    <input type="number"
-                           id="ota_interval"
-                           v-model.number="config.ota_check_interval_days"
-                           min="1"
-                           max="90"
-                           step="1" />
-                    <small>Interval in days between checks (1 - 90 days).</small>
-                  </div>
                 </div>
               </div>
             </div>
@@ -810,11 +738,6 @@ onUnmounted(() => {
   padding: 0.5rem 0;
 }
 
-.release-link {
-  font-weight: 600;
-  text-decoration: underline;
-}
-
 .ota-progress-zone {
   margin-bottom: 1.25rem;
   padding: 1rem;
@@ -827,29 +750,6 @@ onUnmounted(() => {
   display: block;
   margin-top: 0.5rem;
   font-size: 0.8em;
-}
-
-.ota-config-sub {
-  margin-top: 1.25rem;
-  padding-top: 1rem;
-  border-top: 1px dashed var(--pico-muted-border-color);
-}
-
-.ota-advanced-details {
-  margin-top: 1rem;
-  border: 1px solid var(--pico-muted-border-color);
-  border-radius: var(--pico-border-radius);
-  padding: 0.5rem 1rem;
-}
-
-.ota-advanced-details summary {
-  font-size: 0.9em;
-  color: var(--pico-muted-color);
-  cursor: pointer;
-}
-
-.advanced-body {
-  margin-top: 1rem;
 }
 
 .manual-install-btn {

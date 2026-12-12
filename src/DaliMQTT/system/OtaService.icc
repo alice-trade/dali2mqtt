@@ -7,11 +7,7 @@
 namespace daliMQTT {
 
 inline bool OtaService::isUpdating() const noexcept {
-    return m_isUpdating.load(std::memory_order_relaxed);
-}
-
-inline bool OtaService::isCheckingVersion() const noexcept {
-    return m_isCheckingVersion.load(std::memory_order_relaxed);
+    return m_busy.load(std::memory_order_acquire);
 }
 
 inline OtaStatus OtaService::getStatus() const noexcept {
@@ -19,19 +15,117 @@ inline OtaStatus OtaService::getStatus() const noexcept {
 }
 
 inline void OtaService::setProgressCallback(OtaProgressCallback cb, void* ctx) noexcept {
+    std::lock_guard<std::mutex> lock(m_mutex);
     m_progressCb = cb;
     m_progressCtx = ctx;
 }
 
-inline void OtaService::setVersionCallback(OtaVersionCallback cb, void* ctx) noexcept {
-    m_versionCb = cb;
-    m_versionCtx = ctx;
+inline void OtaService::setActivityCallback(OtaActivityCallback cb, void* ctx) noexcept {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_activityCb = cb;
+    m_activityCtx = ctx;
 }
 
-inline OtaVersionInfo OtaService::getVersionInfo() const noexcept {
-    std::lock_guard<std::mutex> lock(m_infoMutex);
-    return m_versionInfo;
+inline OtaService::Sha256State::~Sha256State() {
+    reset();
 }
+
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+
+inline bool OtaService::Sha256State::start() noexcept {
+    reset();
+    if (psa_crypto_init() != PSA_SUCCESS) {
+        return false;
+    }
+    if (psa_hash_setup(&op, PSA_ALG_SHA_256) != PSA_SUCCESS) {
+        psa_hash_abort(&op);
+        op = psa_hash_operation_init();
+        return false;
+    }
+    active = true;
+    return true;
+}
+
+inline bool OtaService::Sha256State::update(const uint8_t* data, const size_t len) noexcept {
+    if (!active) {
+        return false;
+    }
+    if (psa_hash_update(&op, data, len) != PSA_SUCCESS) {
+        reset();
+        return false;
+    }
+    return true;
+}
+
+inline bool OtaService::Sha256State::finish(std::array<uint8_t, 32>& out) noexcept {
+    if (!active) {
+        return false;
+    }
+    size_t outLen = 0;
+    const psa_status_t st = psa_hash_finish(&op, out.data(), out.size(), &outLen);
+    active = false;
+    if (st != PSA_SUCCESS) {
+        psa_hash_abort(&op);
+    }
+    op = psa_hash_operation_init();
+    return st == PSA_SUCCESS && outLen == out.size();
+}
+
+inline void OtaService::Sha256State::reset() noexcept {
+    if (active) {
+        psa_hash_abort(&op);
+        active = false;
+    }
+    op = psa_hash_operation_init();
+}
+
+#else
+
+inline bool OtaService::Sha256State::start() noexcept {
+    reset();
+    mbedtls_sha256_init(&ctx);
+    if (mbedtls_sha256_starts(&ctx, 0) != 0) {
+        mbedtls_sha256_free(&ctx);
+        return false;
+    }
+    active = true;
+    return true;
+}
+
+inline bool OtaService::Sha256State::update(const uint8_t* data, const size_t len) noexcept {
+    return active && mbedtls_sha256_update(&ctx, data, len) == 0;
+}
+
+inline bool OtaService::Sha256State::finish(std::array<uint8_t, 32>& out) noexcept {
+    if (!active) {
+        return false;
+    }
+    const int ret = mbedtls_sha256_finish(&ctx, out.data());
+    reset();
+    return ret == 0;
+}
+
+inline void OtaService::Sha256State::reset() noexcept {
+    if (active) {
+        mbedtls_sha256_free(&ctx);
+        active = false;
+    }
+}
+
+#endif
+
+inline OtaSessionGuard::OtaSessionGuard(OtaService& ota) noexcept : m_ota(ota) {}
+
+inline OtaSessionGuard::~OtaSessionGuard() {
+    if (m_active) {
+        m_ota.abortSession("Upload interrupted");
+    }
+}
+
+inline void OtaSessionGuard::dismiss() noexcept {
+    m_active = false;
+}
+
 } // namespace daliMQTT
 
 #endif // DALIMQTT_OTASERVICE_ICC

@@ -4,384 +4,699 @@
 #include "system/OtaService.hxx"
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <cstring>
+#include <esp_app_desc.h>
+#include <esp_app_format.h>
 #include <esp_crt_bundle.h>
 #include <esp_http_client.h>
-#include <esp_https_ota.h>
 #include <esp_log.h>
 #include <esp_system.h>
-#include <esp_timer.h>
-#include <string_view>
 
 namespace daliMQTT {
 
 static constexpr char TAG[] = "OtaService";
 
+static_assert(sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t) == 288,
+              "Unexpected ESP-IDF image header + app_desc layout");
+
 namespace {
-template <size_t N> bool assignStringSafe(etl::string<N>& dest, std::string_view src, const char* fieldName) {
-    if (src.size() > dest.max_size()) {
-        ESP_LOGW(TAG, "OTA field '%s' length (%zu) exceeds capacity (%zu), ignoring", fieldName, src.size(),
-                 dest.max_size());
-        return false;
+
+constexpr int hexNibble(const char c) noexcept {
+    if (c >= '0' && c <= '9') {
+        return c - '0';
     }
-    dest.assign(src.data(), src.size());
-    return true;
+    if (c >= 'a' && c <= 'f') {
+        return 10 + (c - 'a');
+    }
+    if (c >= 'A' && c <= 'F') {
+        return 10 + (c - 'A');
+    }
+    return -1;
 }
 
-constexpr std::array<uint32_t, 3> parseSemver(std::string_view ver) noexcept {
-    if (ver.starts_with("v") || ver.starts_with("V")) {
-        ver.remove_prefix(1);
-    }
-    std::array<uint32_t, 3> parts{0, 0, 0};
-    for (size_t i = 0; i < 3 && !ver.empty(); ++i) {
-        uint32_t val = 0;
-        const auto [ptr, ec] = std::from_chars(ver.data(), ver.data() + ver.size(), val);
-        if (ec == std::errc{}) {
-            parts[i] = val;
+struct HttpClientGuard {
+    esp_http_client_handle_t handle{nullptr};
+    explicit HttpClientGuard(esp_http_client_handle_t h) noexcept : handle(h) {}
+    ~HttpClientGuard() {
+        if (handle) {
+            esp_http_client_close(handle);
+            esp_http_client_cleanup(handle);
         }
-        const size_t dot = ver.find('.');
-        if (dot == std::string_view::npos) {
-            break;
-        }
-        ver.remove_prefix(dot + 1);
     }
-    return parts;
-}
-
-constexpr bool isNewerVersion(std::string_view latest, std::string_view installed) noexcept {
-    return parseSemver(latest) > parseSemver(installed);
-}
-
-struct EspHttpStreamReader {
-    esp_http_client_handle_t client;
-
-    int read() {
-        char c = 0;
-        return (esp_http_client_read(client, &c, 1) == 1) ? static_cast<unsigned char>(c) : -1;
-    }
-
-    size_t readBytes(char* buffer, size_t length) {
-        const int r = esp_http_client_read(client, buffer, static_cast<int>(length));
-        return (r > 0) ? static_cast<size_t>(r) : 0;
-    }
+    HttpClientGuard(const HttpClientGuard&) = delete;
+    HttpClientGuard& operator=(const HttpClientGuard&) = delete;
 };
+
+template <size_t N> void copyTruncated(etl::string<N>& dst, const char* src) noexcept {
+    dst.clear();
+    if (!src) {
+        return;
+    }
+    const size_t len = std::min(strlen(src), dst.max_size());
+    dst.assign(src, len);
+}
+
 } // namespace
 
 OtaService::OtaService() = default;
 
 OtaService::~OtaService() {
-    if (m_taskHandle) {
-        vTaskDelete(m_taskHandle);
-    }
-}
-
-esp_err_t OtaService::startUpdate(const char* url) {
-    if (m_isUpdating.exchange(true)) {
-        ESP_LOGW(TAG, "OTA Update already in progress");
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    m_targetUrl.clear();
-    if (!url || strlen(url) == 0) {
-        std::lock_guard<std::mutex> lock(m_infoMutex);
-        m_targetUrl = m_versionInfo.firmwareUrl;
-    } else {
-        if (!assignStringSafe(m_targetUrl, url, "url")) {
-            m_isUpdating.store(false);
-            return ESP_ERR_INVALID_ARG;
-        }
-    }
-
-    if (m_targetUrl.empty()) {
-        m_isUpdating.store(false);
-        ESP_LOGE(TAG, "Cannot start update: target URL is empty");
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    m_status.store(OtaStatus::InProgress);
-
-    const BaseType_t res = xTaskCreate(otaTaskRunner, "ota_worker", 10240, this, 4, &m_taskHandle);
-    if (res != pdPASS) {
-        ESP_LOGE(TAG, "Failed to create OTA task");
-        m_isUpdating.store(false);
-        m_status.store(OtaStatus::Failed);
-        return ESP_ERR_NO_MEM;
-    }
-
-    return ESP_OK;
-}
-
-void OtaService::notifyProgress(const OtaStatus status, const uint8_t percentage, const char* desc) {
-    m_status.store(status);
-    if (m_progressCb) {
-        OtaProgressEvent ev{.status = status, .percentage = percentage, .stepDescription = desc};
-        m_progressCb(ev, m_progressCtx);
-    }
-}
-
-void OtaService::otaTaskRunner(void* arg) {
-    static_cast<OtaService*>(arg)->otaWorkerLoop();
-}
-
-[[noreturn]] void OtaService::otaWorkerLoop() {
-    ESP_LOGI(TAG, "Starting OTA update from: %s", m_targetUrl.c_str());
-    notifyProgress(OtaStatus::InProgress, 0, "Connecting to firmware server...");
-
-    esp_err_t err = performAppOta(m_targetUrl.c_str());
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "App OTA Failed: %s", esp_err_to_name(err));
-        notifyProgress(OtaStatus::Failed, 0, "Firmware update failed");
-        m_taskHandle = nullptr;
-        m_isUpdating.store(false);
-        vTaskDelete(nullptr);
-    }
-
-    notifyProgress(OtaStatus::Success, 100, "Update successful. Rebooting...");
-    m_taskHandle = nullptr;
-    vTaskDelay(pdMS_TO_TICKS(2000));
-    esp_restart();
-}
-
-esp_err_t OtaService::performAppOta(const char* appUrl) {
-    esp_http_client_config_t httpCfg{};
-    httpCfg.url = appUrl;
-    httpCfg.timeout_ms = 20000;
-    httpCfg.keep_alive_enable = true;
-    httpCfg.max_redirection_count = 5;
-    httpCfg.crt_bundle_attach = esp_crt_bundle_attach;
-
-    esp_https_ota_config_t otaCfg{};
-    otaCfg.http_config = &httpCfg;
-
-    esp_https_ota_handle_t otaHandle{nullptr};
-    ESP_RETURN_ON_ERROR(esp_https_ota_begin(&otaCfg, &otaHandle), TAG, "HTTPS OTA Begin failed");
-
-    uint8_t lastNotifiedPct = 0;
-    while (true) {
-        const esp_err_t ret = esp_https_ota_perform(otaHandle);
-        if (ret == ESP_ERR_HTTPS_OTA_IN_PROGRESS) {
-            const int totalBytes = esp_https_ota_get_image_len_read(otaHandle);
-            const int imageSize = esp_https_ota_get_image_size(otaHandle);
-            if (imageSize > 0) {
-                const uint8_t pct = static_cast<uint8_t>(
-                    std::clamp<int64_t>((static_cast<int64_t>(totalBytes) * 100) / imageSize, 0, 100));
-                if (pct >= lastNotifiedPct + 5 || (pct == 100 && lastNotifiedPct != 100)) {
-                    lastNotifiedPct = pct;
-                    notifyProgress(OtaStatus::InProgress, pct, "Flashing application firmware...");
-                }
-            }
-            vTaskDelay(1);
-        } else if (ret == ESP_OK) {
-            ESP_LOGI(TAG, "App firmware written successfully");
-            break;
-        } else {
-            esp_https_ota_abort(otaHandle);
-            return ret;
-        }
-    }
-
-    return esp_https_ota_finish(otaHandle);
-}
-
-esp_err_t OtaService::checkForUpdateAsync(const char* manifestUrl, const bool autoInstall, const bool forceInstall) {
-    if (!manifestUrl || strlen(manifestUrl) == 0)
-        return ESP_ERR_INVALID_ARG;
-    const std::string_view urlSv(manifestUrl);
-    if (urlSv.size() > m_manifestUrl.max_size()) {
-        ESP_LOGE(TAG, "Manifest URL length (%zu) exceeds capacity (%zu)", urlSv.size(), m_manifestUrl.max_size());
-        return ESP_ERR_INVALID_ARG;
-    }
-    if (m_isUpdating.load() || m_isCheckingVersion.exchange(true))
-        return ESP_ERR_INVALID_STATE;
-
-    m_autoInstallAfterCheck.store(autoInstall, std::memory_order_relaxed);
-    m_forceInstallAfterCheck.store(forceInstall, std::memory_order_relaxed);
+    TaskHandle_t taskToDelete = nullptr;
     {
-        std::lock_guard<std::mutex> lock(m_infoMutex);
-        m_manifestUrl.assign(urlSv.data(), urlSv.size());
-    }
-
-    if (xTaskCreate(versionCheckTaskRunner, "ota_ver_chk", 10240, this, 3, nullptr) != pdPASS) {
-        m_isCheckingVersion.store(false);
-        return ESP_ERR_NO_MEM;
-    }
-    return ESP_OK;
-}
-
-void OtaService::versionCheckTaskRunner(void* arg) {
-    auto* self = static_cast<OtaService*>(arg);
-    etl::string<256> urlCopy;
-    {
-        std::lock_guard<std::mutex> lock(self->m_infoMutex);
-        urlCopy = self->m_manifestUrl;
-    }
-    const bool autoInstall = self->m_autoInstallAfterCheck.load(std::memory_order_relaxed);
-    const bool forceInstall = self->m_forceInstallAfterCheck.load(std::memory_order_relaxed);
-
-    self->performVersionCheck(urlCopy.c_str(), autoInstall, forceInstall);
-    self->m_isCheckingVersion.store(false);
-    vTaskDelete(nullptr);
-}
-
-bool OtaService::parseAndStoreManifest(const JsonDocument& doc, OtaVersionInfo& info) {
-    info = {};
-    info.lastCheckTsSec = esp_timer_get_time() / 1'000'000;
-
-    if (doc["tag_name"].is<const char*>()) {
-        std::string_view tag(doc["tag_name"].as<const char*>());
-        if (tag.starts_with("v") || tag.starts_with("V"))
-            tag.remove_prefix(1);
-        assignStringSafe(info.latestVersion, tag, "tag_name");
-    } else if (doc["version"].is<const char*>()) {
-        std::string_view ver(doc["version"].as<const char*>());
-        if (ver.starts_with("v") || ver.starts_with("V"))
-            ver.remove_prefix(1);
-        assignStringSafe(info.latestVersion, ver, "version");
-    }
-
-    if (doc["html_url"].is<const char*>()) {
-        assignStringSafe(info.releaseUrl, doc["html_url"].as<const char*>(), "html_url");
-    } else if (doc["release_url"].is<const char*>()) {
-        assignStringSafe(info.releaseUrl, doc["release_url"].as<const char*>(), "release_url");
-    }
-
-    if (doc["firmware_url"].is<const char*>()) {
-        assignStringSafe(info.firmwareUrl, doc["firmware_url"].as<const char*>(), "firmware_url");
-    } else if (doc["url"].is<const char*>()) {
-        assignStringSafe(info.firmwareUrl, doc["url"].as<const char*>(), "url");
-    } else if (doc["assets"].is<JsonArrayConst>()) {
-        for (JsonObjectConst asset : doc["assets"].as<JsonArrayConst>()) {
-            if (asset["browser_download_url"].is<const char*>()) {
-                auto dlUrl = asset["browser_download_url"].as<const char*>();
-                const std::string_view urlSv(dlUrl);
-                if (urlSv.ends_with(".bin")) {
-#if defined(CONFIG_IDF_TARGET)
-                    if (urlSv.find(CONFIG_IDF_TARGET) != std::string_view::npos &&
-                        assignStringSafe(info.firmwareUrl, urlSv, "browser_download_url")) {
-                        break;
-                    }
-#endif
-                    if (info.firmwareUrl.empty()) {
-                        assignStringSafe(info.firmwareUrl, urlSv, "browser_download_url");
-                    }
-                } else if (info.firmwareUrl.empty()) {
-                    assignStringSafe(info.firmwareUrl, urlSv, "browser_download_url");
-                }
-            }
+        std::lock_guard<std::mutex> lock(m_mutex);
+        taskToDelete = m_urlTaskHandle;
+        m_urlTaskHandle = nullptr;
+        if (m_sessionActive) {
+            resetSessionLocked();
         }
+        m_urlTaskActive = false;
+        m_busy.store(false, std::memory_order_release);
     }
+    if (taskToDelete) {
+        vTaskDelete(taskToDelete);
+    }
+}
 
-    if (info.latestVersion.empty() && info.firmwareUrl.empty()) {
+bool OtaService::parseHexSha256(const std::string_view hex, std::array<uint8_t, 32>& out) noexcept {
+    if (hex.size() != 64) {
         return false;
     }
-
-    if (info.latestVersion.empty()) {
-        assignStringSafe(info.latestVersion, DALIMQTT_VERSION, "installed_version");
-    }
-
-    info.updateAvailable = isNewerVersion(info.latestVersion.c_str(), DALIMQTT_VERSION);
-
-    {
-        std::lock_guard<std::mutex> lock(m_infoMutex);
-        m_versionInfo = info;
-    }
-
-    ESP_LOGI(TAG, "Manifest parsed: Installed=%s, Latest=%s, UpdateAvailable=%s, URL=%s", DALIMQTT_VERSION,
-             info.latestVersion.c_str(), info.updateAvailable ? "YES" : "NO", info.firmwareUrl.c_str());
-
-    if (m_versionCb) {
-        m_versionCb(info, m_versionCtx);
+    for (size_t i = 0; i < 32; ++i) {
+        const int hi = hexNibble(hex[i * 2]);
+        const int lo = hexNibble(hex[i * 2 + 1]);
+        if (hi < 0 || lo < 0) {
+            return false;
+        }
+        out[i] = static_cast<uint8_t>((hi << 4) | lo);
     }
     return true;
 }
 
-esp_err_t OtaService::applyInlineManifest(const JsonDocument& doc, const bool autoInstall, const bool forceInstall) {
-    if (m_isUpdating.load()) {
-        return ESP_ERR_INVALID_STATE;
+bool OtaService::isValidHttpUrl(const std::string_view url) noexcept {
+    if (url.empty() || url.size() > 256) {
+        return false;
     }
+    if (!((url.starts_with("http://") && url.size() > 7) || (url.starts_with("https://") && url.size() > 8))) {
+        return false;
+    }
+    return std::ranges::all_of(url, [](const char ch) noexcept {
+        const auto uc = static_cast<unsigned char>(ch);
+        return uc > 0x20 && uc < 0x7F;
+    });
+}
 
-    OtaVersionInfo info{};
-    if (!parseAndStoreManifest(doc, info)) {
-        ESP_LOGW(TAG, "Inline manifest is missing version or firmware_url");
+void OtaService::dispatchProgress(const OtaStatus status, const uint8_t percentage, const char* desc) const {
+    OtaProgressCallback cb = nullptr;
+    void* ctx = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        cb = m_progressCb;
+        ctx = m_progressCtx;
+    }
+    if (cb) {
+        const OtaProgressEvent ev{.status = status, .percentage = percentage, .stepDescription = desc ? desc : ""};
+        cb(ev, ctx);
+    }
+}
+
+void OtaService::dispatchActivity(const bool active) const {
+    OtaActivityCallback cb = nullptr;
+    void* ctx = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        cb = m_activityCb;
+        ctx = m_activityCtx;
+    }
+    if (cb) {
+        cb(active, ctx);
+    }
+}
+
+void OtaService::resetSessionLocked() {
+    if (m_otaHandle != 0) {
+        esp_ota_abort(m_otaHandle);
+        m_otaHandle = 0;
+    }
+    m_hasher.reset();
+    m_sessionActive = false;
+    m_updatePartition = nullptr;
+    m_expectedSize = 0;
+    m_bytesWritten = 0;
+    m_lastNotifiedBytes = 0;
+    m_headerBufLen = 0;
+    m_headerVerified = false;
+    m_verifySha256 = false;
+    m_lastNotifiedPct = 0;
+}
+
+void OtaService::failLocked(const char* reason) {
+    resetSessionLocked();
+    copyTruncated(m_lastError, reason);
+    m_percentage = 0;
+    m_status.store(OtaStatus::Failed, std::memory_order_release);
+    if (!m_urlTaskActive) {
+        m_busy.store(false, std::memory_order_release);
+    }
+}
+
+esp_err_t OtaService::beginSessionLocked(const size_t expectedSize, const std::string_view expectedSha256) {
+    if (expectedSize > 0 && expectedSize < HEADER_VERIFY_SIZE) {
+        copyTruncated(m_lastError, "Firmware image is too small");
         return ESP_ERR_INVALID_ARG;
     }
 
-    if (autoInstall) {
-        if ((info.updateAvailable || forceInstall) && !info.firmwareUrl.empty()) {
-            return startUpdate(info.firmwareUrl.c_str());
+    const esp_partition_t* nextPart = esp_ota_get_next_update_partition(nullptr);
+    if (!nextPart) {
+        copyTruncated(m_lastError, "No OTA partition available");
+        return ESP_ERR_NOT_FOUND;
+    }
+
+    if (expectedSize > 0 && expectedSize > nextPart->size) {
+        ESP_LOGE(TAG, "Firmware size (%zu) exceeds partition '%s' capacity (%lu)", expectedSize, nextPart->label,
+                 static_cast<unsigned long>(nextPart->size));
+        copyTruncated(m_lastError, "Firmware exceeds OTA partition size");
+        return ESP_ERR_INVALID_SIZE;
+    }
+
+    m_verifySha256 = false;
+    if (!expectedSha256.empty()) {
+        if (!parseHexSha256(expectedSha256, m_expectedSha256)) {
+            copyTruncated(m_lastError, "Invalid SHA-256 format");
+            return ESP_ERR_INVALID_ARG;
         }
-        ESP_LOGI(TAG, "Inline manifest checked: firmware is already up to date (use force=true to override)");
+        if (!m_hasher.start()) {
+            copyTruncated(m_lastError, "Failed to initialize SHA-256");
+            return ESP_ERR_NO_MEM;
+        }
+        m_verifySha256 = true;
+    }
+
+    const esp_err_t err = esp_ota_begin(nextPart, OTA_WITH_SEQUENTIAL_WRITES, &m_otaHandle);
+    if (err != ESP_OK) {
+        m_hasher.reset();
+        m_verifySha256 = false;
+        ESP_LOGE(TAG, "esp_ota_begin failed: %s", esp_err_to_name(err));
+        copyTruncated(m_lastError, "Failed to start OTA write");
+        return err;
+    }
+
+    m_sessionActive = true;
+    m_updatePartition = nextPart;
+    m_expectedSize = expectedSize;
+    m_bytesWritten = 0;
+    m_lastNotifiedBytes = 0;
+    m_percentage = 0;
+    m_lastNotifiedPct = 0;
+    m_headerBufLen = 0;
+    m_headerVerified = false;
+    m_lastError.clear();
+    m_status.store(OtaStatus::InProgress, std::memory_order_release);
+    m_busy.store(true, std::memory_order_release);
+
+    ESP_LOGI(TAG, "OTA session started on partition '%s' (expected=%zu bytes, sha256=%s)", nextPart->label,
+             expectedSize, m_verifySha256 ? "yes" : "no");
+    return ESP_OK;
+}
+
+esp_err_t OtaService::beginSession(const size_t expectedSize, const std::string_view expectedSha256) {
+    esp_err_t err = ESP_OK;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_sessionActive || m_urlTaskActive || m_busy.load(std::memory_order_acquire) ||
+            m_rebootScheduled.load(std::memory_order_acquire)) {
+            ESP_LOGW(TAG, "OTA update already in progress");
+            return ESP_ERR_INVALID_STATE;
+        }
+        err = beginSessionLocked(expectedSize, expectedSha256);
+    }
+    if (err == ESP_OK) {
+        dispatchActivity(true);
+        dispatchProgress(OtaStatus::InProgress, 0, "Flashing firmware...");
+    }
+    return err;
+}
+
+esp_err_t OtaService::verifyHeaderLocked() const {
+    esp_image_header_t imgHdr{};
+    memcpy(&imgHdr, m_headerBuf.data(), sizeof(imgHdr));
+    if (imgHdr.magic != ESP_IMAGE_HEADER_MAGIC) {
+        ESP_LOGE(TAG, "Invalid image magic: 0x%02X", imgHdr.magic);
+        return ESP_ERR_OTA_VALIDATE_FAILED;
+    }
+#ifdef CONFIG_IDF_FIRMWARE_CHIP_ID
+    if (static_cast<uint16_t>(imgHdr.chip_id) != CONFIG_IDF_FIRMWARE_CHIP_ID) {
+        ESP_LOGE(TAG, "Chip ID mismatch: incoming=0x%04X, expected=0x%04X", static_cast<unsigned>(imgHdr.chip_id),
+                 static_cast<unsigned>(CONFIG_IDF_FIRMWARE_CHIP_ID));
+        return ESP_ERR_OTA_VALIDATE_FAILED;
+    }
+#endif
+
+    esp_app_desc_t incomingDesc{};
+    constexpr size_t appDescOffset = sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t);
+    memcpy(&incomingDesc, m_headerBuf.data() + appDescOffset, sizeof(incomingDesc));
+
+    if (incomingDesc.magic_word != ESP_APP_DESC_MAGIC_WORD) {
+        ESP_LOGE(TAG, "Invalid esp_app_desc magic: 0x%08lX", static_cast<unsigned long>(incomingDesc.magic_word));
+        return ESP_ERR_OTA_VALIDATE_FAILED;
+    }
+
+    const esp_app_desc_t* runningDesc = esp_app_get_description();
+    if (runningDesc &&
+        strncmp(incomingDesc.project_name, runningDesc->project_name, sizeof(incomingDesc.project_name)) != 0) {
+        ESP_LOGE(TAG, "Project mismatch: incoming='%.32s', running='%.32s'", incomingDesc.project_name,
+                 runningDesc->project_name);
+        return ESP_ERR_OTA_VALIDATE_FAILED;
+    }
+
+    ESP_LOGI(TAG, "Verified incoming image: project='%.32s', version='%.32s'", incomingDesc.project_name,
+             incomingDesc.version);
+    return ESP_OK;
+}
+
+esp_err_t OtaService::writeChunk(const uint8_t* data, const size_t len) {
+    if (len == 0) {
+        return ESP_OK;
+    }
+    if (!data) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    bool shouldNotifyProgress = false;
+    uint8_t notifyPct = 0;
+    const char* failReason = nullptr;
+    esp_err_t err = ESP_OK;
+
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_sessionActive || !m_updatePartition) {
+            return ESP_ERR_INVALID_STATE;
+        }
+
+        if (len > m_updatePartition->size - m_bytesWritten ||
+            (m_expectedSize > 0 && len > m_expectedSize - m_bytesWritten)) {
+            failReason = "Firmware data exceeds expected size";
+            failLocked(failReason);
+            err = ESP_ERR_INVALID_SIZE;
+        } else {
+            if (!m_headerVerified) {
+                const size_t need = HEADER_VERIFY_SIZE - m_headerBufLen;
+                const size_t toCopy = std::min(need, len);
+                memcpy(m_headerBuf.data() + m_headerBufLen, data, toCopy);
+                m_headerBufLen += toCopy;
+
+                if (m_headerBuf[0] != ESP_IMAGE_HEADER_MAGIC) {
+                    failReason = "Invalid firmware image header";
+                    failLocked(failReason);
+                    err = ESP_ERR_OTA_VALIDATE_FAILED;
+                } else if (m_headerBufLen == HEADER_VERIFY_SIZE) {
+                    err = verifyHeaderLocked();
+                    if (err != ESP_OK) {
+                        failReason = "Incompatible or corrupted firmware image";
+                        failLocked(failReason);
+                    } else {
+                        m_headerVerified = true;
+                    }
+                }
+            }
+
+            if (err == ESP_OK && m_verifySha256 && !m_hasher.update(data, len)) {
+                failReason = "SHA-256 computation error";
+                failLocked(failReason);
+                err = ESP_FAIL;
+            }
+
+            if (err == ESP_OK) {
+                err = esp_ota_write(m_otaHandle, data, len);
+                if (err != ESP_OK) {
+                    ESP_LOGE(TAG, "esp_ota_write failed: %s", esp_err_to_name(err));
+                    failReason = "Flash write error";
+                    failLocked(failReason);
+                } else {
+                    m_bytesWritten += len;
+                    if (m_expectedSize > 0) {
+                        const uint8_t pct = static_cast<uint8_t>(std::clamp<uint64_t>(
+                            (static_cast<uint64_t>(m_bytesWritten) * 100ULL) / m_expectedSize, 0, 100));
+                        m_percentage = pct;
+                        if (pct >= m_lastNotifiedPct + 5 || (pct == 100 && m_lastNotifiedPct != 100)) {
+                            m_lastNotifiedPct = pct;
+                            notifyPct = pct;
+                            shouldNotifyProgress = true;
+                        }
+                    } else if (m_bytesWritten - m_lastNotifiedBytes >= 131072) {
+                        m_lastNotifiedBytes = m_bytesWritten;
+                        notifyPct = 0;
+                        shouldNotifyProgress = true;
+                    }
+                }
+            }
+        }
+    }
+
+    if (failReason) {
+        dispatchActivity(false);
+        dispatchProgress(OtaStatus::Failed, 0, failReason);
+    } else if (shouldNotifyProgress) {
+        dispatchProgress(OtaStatus::InProgress, notifyPct, "Flashing firmware...");
+    }
+    return err;
+}
+
+esp_err_t OtaService::finishSession(const bool rebootAfterSuccess) {
+    const char* failReason = nullptr;
+    esp_err_t err = ESP_OK;
+
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (!m_sessionActive || !m_updatePartition) {
+            return ESP_ERR_INVALID_STATE;
+        }
+
+        if (!m_headerVerified || m_bytesWritten < HEADER_VERIFY_SIZE) {
+            failReason = "Incomplete firmware image";
+            failLocked(failReason);
+            err = ESP_ERR_INVALID_SIZE;
+        } else if (m_expectedSize > 0 && m_bytesWritten != m_expectedSize) {
+            ESP_LOGE(TAG, "Size mismatch: written=%zu, expected=%zu", m_bytesWritten, m_expectedSize);
+            failReason = "Firmware size mismatch";
+            failLocked(failReason);
+            err = ESP_ERR_INVALID_SIZE;
+        } else if (m_verifySha256) {
+            std::array<uint8_t, 32> actualHash{};
+            if (!m_hasher.finish(actualHash) || actualHash != m_expectedSha256) {
+                ESP_LOGE(TAG, "Firmware SHA-256 verification failed");
+                failReason = "SHA-256 checksum mismatch";
+                failLocked(failReason);
+                err = ESP_ERR_INVALID_CRC;
+            }
+        }
+
+        if (err == ESP_OK) {
+            const esp_ota_handle_t handle = m_otaHandle;
+            m_otaHandle = 0;
+            err = esp_ota_end(handle);
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "esp_ota_end failed: %s", esp_err_to_name(err));
+                failReason = "Firmware image validation failed";
+                failLocked(failReason);
+            }
+        }
+
+        if (err == ESP_OK) {
+            err = esp_ota_set_boot_partition(m_updatePartition);
+            if (err != ESP_OK) {
+                ESP_LOGE(TAG, "esp_ota_set_boot_partition failed: %s", esp_err_to_name(err));
+                failReason = "Failed to activate new partition";
+                failLocked(failReason);
+            } else {
+                ESP_LOGI(TAG, "OTA finalized on '%s' (%zu bytes). Ready to reboot.", m_updatePartition->label,
+                         m_bytesWritten);
+                resetSessionLocked();
+                m_lastError.clear();
+                m_percentage = 100;
+                m_status.store(OtaStatus::Success, std::memory_order_release);
+            }
+        }
+    }
+
+    if (failReason) {
+        dispatchActivity(false);
+        dispatchProgress(OtaStatus::Failed, 0, failReason);
+        return err;
+    }
+
+    dispatchProgress(OtaStatus::Success, 100, "Update successful. Rebooting...");
+    if (rebootAfterSuccess) {
+        scheduleReboot(1500);
     }
     return ESP_OK;
 }
 
-void OtaService::performVersionCheck(const char* url, const bool autoInstall, const bool forceInstall) {
-    ESP_LOGI(TAG, "Checking for updates at: %s", url);
-    m_status.store(OtaStatus::CheckingVersion);
+void OtaService::abortSession(const char* reason) {
+    bool wasActive = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_sessionActive) {
+            wasActive = true;
+            failLocked(reason ? reason : "Update aborted");
+        }
+    }
+    if (wasActive) {
+        ESP_LOGW(TAG, "OTA session aborted: %s", reason ? reason : "Update aborted");
+        dispatchActivity(false);
+        dispatchProgress(OtaStatus::Failed, 0, reason ? reason : "Update aborted");
+    }
+}
+
+esp_err_t OtaService::startFromUrl(const std::string_view url, const std::string_view expectedSha256) {
+    if (!isValidHttpUrl(url)) {
+        ESP_LOGE(TAG, "Invalid OTA URL");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    if (!expectedSha256.empty()) {
+        std::array<uint8_t, 32> dummy{};
+        if (!parseHexSha256(expectedSha256, dummy)) {
+            ESP_LOGE(TAG, "Invalid OTA SHA-256 format");
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_sessionActive || m_urlTaskActive || m_busy.load(std::memory_order_acquire) ||
+            m_rebootScheduled.load(std::memory_order_acquire)) {
+            ESP_LOGW(TAG, "OTA update already in progress");
+            return ESP_ERR_INVALID_STATE;
+        }
+        m_targetUrl.assign(url.data(), url.size());
+        m_urlExpectedSha256.assign(expectedSha256.data(), expectedSha256.size());
+        m_lastError.clear();
+        m_percentage = 0;
+        m_urlTaskActive = true;
+        m_status.store(OtaStatus::InProgress, std::memory_order_release);
+        m_busy.store(true, std::memory_order_release);
+
+        if (xTaskCreate(urlTaskRunner, "ota_url_worker", 12288, this, 4, &m_urlTaskHandle) != pdPASS) {
+            m_urlTaskActive = false;
+            m_urlTaskHandle = nullptr;
+            copyTruncated(m_lastError, "Failed to create OTA task");
+            m_status.store(OtaStatus::Failed, std::memory_order_release);
+            m_busy.store(false, std::memory_order_release);
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
+    return ESP_OK;
+}
+
+void OtaService::urlTaskRunner(void* arg) {
+    auto* self = static_cast<OtaService*>(arg);
+    self->runUrlDownload();
+    {
+        std::lock_guard<std::mutex> lock(self->m_mutex);
+        self->m_urlTaskHandle = nullptr;
+        self->m_urlTaskActive = false;
+        if (!self->m_sessionActive && !self->m_rebootScheduled.load(std::memory_order_acquire)) {
+            self->m_busy.store(false, std::memory_order_release);
+        }
+    }
+    vTaskDelete(nullptr);
+}
+
+void OtaService::runUrlDownload() {
+    etl::string<256> urlCopy;
+    etl::string<64> shaCopy;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        urlCopy = m_targetUrl;
+        shaCopy = m_urlExpectedSha256;
+    }
+
+    auto failPreSession = [this](const char* reason) {
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            copyTruncated(m_lastError, reason);
+            m_percentage = 0;
+            m_status.store(OtaStatus::Failed, std::memory_order_release);
+        }
+        ESP_LOGE(TAG, "URL OTA failed: %s", reason);
+        dispatchProgress(OtaStatus::Failed, 0, reason);
+    };
+
+    ESP_LOGI(TAG, "Starting URL OTA from: %s", urlCopy.c_str());
+    dispatchProgress(OtaStatus::InProgress, 0, "Connecting to firmware URL...");
+
+    std::array<uint8_t, URL_CHUNK_SIZE> readBuf{};
 
     esp_http_client_config_t httpCfg{};
-    httpCfg.url = url;
-    httpCfg.timeout_ms = 12000;
+    httpCfg.url = urlCopy.c_str();
+    httpCfg.timeout_ms = 15000;
+    httpCfg.buffer_size = static_cast<int>(URL_CHUNK_SIZE);
+    httpCfg.buffer_size_tx = 2048;
+    httpCfg.keep_alive_enable = true;
     httpCfg.max_redirection_count = 5;
     httpCfg.crt_bundle_attach = esp_crt_bundle_attach;
 
-    esp_http_client_handle_t client = esp_http_client_init(&httpCfg);
-    if (!client) {
-        m_status.store(OtaStatus::Idle);
+    HttpClientGuard clientGuard{esp_http_client_init(&httpCfg)};
+    if (!clientGuard.handle) {
+        failPreSession("Failed to initialize HTTP client");
         return;
     }
 
-    esp_http_client_set_header(client, "User-Agent", "ESP32-DaliBridge");
-    esp_http_client_set_header(client, "Accept", "application/json");
+    esp_http_client_set_header(clientGuard.handle, "User-Agent", "ESP32-DaliBridge");
 
-    if (esp_http_client_open(client, 0) != ESP_OK) {
-        esp_http_client_cleanup(client);
-        m_status.store(OtaStatus::Idle);
+    esp_err_t openErr = ESP_FAIL;
+    int statusCode = 0;
+    int64_t contentLen = -1;
+    bool isChunked = false;
+    const bool startedHttps = urlCopy.starts_with("https://");
+
+    for (int redirect = 0; redirect <= 5; ++redirect) {
+        openErr = esp_http_client_open(clientGuard.handle, 0);
+        if (openErr != ESP_OK) {
+            break;
+        }
+        contentLen = esp_http_client_fetch_headers(clientGuard.handle);
+        if (contentLen < 0) {
+            openErr = ESP_FAIL;
+            break;
+        }
+        statusCode = esp_http_client_get_status_code(clientGuard.handle);
+        isChunked = esp_http_client_is_chunked_response(clientGuard.handle);
+
+        if (statusCode == 301 || statusCode == 302 || statusCode == 303 || statusCode == 307 || statusCode == 308) {
+            if (redirect == 5) {
+                openErr = ESP_ERR_HTTP_MAX_REDIRECT;
+                break;
+            }
+            openErr = esp_http_client_set_redirection(clientGuard.handle);
+            esp_http_client_close(clientGuard.handle);
+            if (openErr != ESP_OK) {
+                break;
+            }
+            if (startedHttps && esp_http_client_get_transport_type(clientGuard.handle) != HTTP_TRANSPORT_OVER_SSL) {
+                ESP_LOGE(TAG, "Blocked HTTPS to HTTP redirect downgrade");
+                openErr = ESP_ERR_INVALID_STATE;
+                break;
+            }
+            continue;
+        }
+        break;
+    }
+
+    if (openErr != ESP_OK) {
+        ESP_LOGE(TAG, "HTTP open failed: %s", esp_err_to_name(openErr));
+        failPreSession("Failed to connect to firmware server");
         return;
     }
 
-    const int64_t contentLen = esp_http_client_fetch_headers(client);
-    const int statusCode = esp_http_client_get_status_code(client);
-    const bool isChunked = esp_http_client_is_chunked_response(client);
-    if (contentLen < 0 || statusCode != 200 || (contentLen == 0 && !isChunked)) {
-        ESP_LOGW(TAG, "Version check HTTP failed (status=%d, content_len=%lld, chunked=%d)", statusCode,
+    if (statusCode != 200 || (contentLen == 0 && !isChunked)) {
+        ESP_LOGE(TAG, "Unexpected HTTP response (status=%d, len=%lld, chunked=%d)", statusCode,
                  static_cast<long long>(contentLen), isChunked ? 1 : 0);
-        esp_http_client_close(client);
-        esp_http_client_cleanup(client);
-        m_status.store(OtaStatus::Idle);
+        failPreSession("HTTP server returned invalid response");
         return;
     }
 
-    JsonDocument filter;
-    filter["tag_name"] = true;
-    filter["version"] = true;
-    filter["html_url"] = true;
-    filter["release_url"] = true;
-    filter["firmware_url"] = true;
-    filter["url"] = true;
-    filter["assets"][0]["browser_download_url"] = true;
-
-    JsonDocument doc;
-    EspHttpStreamReader reader{client};
-    const DeserializationError err = deserializeJson(doc, reader, DeserializationOption::Filter(filter));
-    esp_http_client_close(client);
-    esp_http_client_cleanup(client);
-
-    m_status.store(OtaStatus::Idle);
-
-    if (err != DeserializationError::Ok) {
-        ESP_LOGW(TAG, "Failed to parse release JSON");
-        return;
-    }
-
-    OtaVersionInfo info{};
-    if (parseAndStoreManifest(doc, info) && autoInstall) {
-        if ((info.updateAvailable || forceInstall) && !info.firmwareUrl.empty()) {
-            startUpdate(info.firmwareUrl.c_str());
-        } else {
-            ESP_LOGI(TAG, "Manifest check complete: no newer version to auto-install");
+    const size_t expectedSize = (!isChunked && contentLen > 0) ? static_cast<size_t>(contentLen) : 0;
+    esp_err_t beginErr = ESP_OK;
+    etl::string<64> beginErrMsg;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        beginErr = beginSessionLocked(expectedSize, std::string_view(shaCopy.data(), shaCopy.size()));
+        if (beginErr != ESP_OK) {
+            m_percentage = 0;
+            m_status.store(OtaStatus::Failed, std::memory_order_release);
+            beginErrMsg = m_lastError;
         }
     }
+    if (beginErr != ESP_OK) {
+        dispatchProgress(OtaStatus::Failed, 0, beginErrMsg.empty() ? "Failed to start OTA" : beginErrMsg.c_str());
+        return;
+    }
+
+    dispatchActivity(true);
+    dispatchProgress(OtaStatus::InProgress, 0, "Downloading and flashing firmware...");
+
+    OtaSessionGuard sessionGuard(*this);
+    int eagainRetries = 0;
+
+    while (true) {
+        const int readLen = esp_http_client_read(clientGuard.handle, reinterpret_cast<char*>(readBuf.data()),
+                                                 static_cast<int>(URL_CHUNK_SIZE));
+        if (readLen == -ESP_ERR_HTTP_EAGAIN) {
+            if (++eagainRetries <= 5) {
+                vTaskDelay(pdMS_TO_TICKS(50));
+                continue;
+            }
+            abortSession("HTTP download timed out");
+            sessionGuard.dismiss();
+            return;
+        }
+        eagainRetries = 0;
+
+        if (readLen < 0) {
+            abortSession("HTTP download read error");
+            sessionGuard.dismiss();
+            return;
+        }
+        if (readLen == 0) {
+            if (!esp_http_client_is_complete_data_received(clientGuard.handle)) {
+                abortSession("HTTP connection closed prematurely");
+                sessionGuard.dismiss();
+                return;
+            }
+            break;
+        }
+
+        if (writeChunk(readBuf.data(), static_cast<size_t>(readLen)) != ESP_OK) {
+            sessionGuard.dismiss();
+            return;
+        }
+        vTaskDelay(1);
+    }
+
+    sessionGuard.dismiss();
+    finishSession(true);
 }
+
+void OtaService::rebootTaskRunner(void* arg) {
+    auto* self = static_cast<OtaService*>(arg);
+    const uint32_t delayMs = self->m_rebootDelayMs.exchange(0, std::memory_order_acquire);
+    vTaskDelay(pdMS_TO_TICKS(delayMs));
+    esp_restart();
+}
+
+void OtaService::scheduleReboot(const uint32_t delayMs) {
+    if (m_rebootScheduled.exchange(true, std::memory_order_acq_rel)) {
+        return;
+    }
+    m_rebootDelayMs.store(delayMs, std::memory_order_release);
+    const BaseType_t res = xTaskCreate(rebootTaskRunner, "ota_reboot", 3072, this, 5, nullptr);
+    if (res != pdPASS) {
+        vTaskDelay(pdMS_TO_TICKS(delayMs));
+        esp_restart();
+    }
+}
+
+OtaStatusSnapshot OtaService::getSnapshot() const {
+    OtaStatusSnapshot snap{};
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        snap.status = m_status.load(std::memory_order_acquire);
+        snap.percentage = m_percentage;
+        snap.bytesWritten = m_bytesWritten;
+        snap.totalBytes = m_expectedSize;
+        snap.lastError = m_lastError;
+    }
+
+    if (const esp_partition_t* running = esp_ota_get_running_partition()) {
+        copyTruncated(snap.runningPartition, running->label);
+        esp_ota_img_states_t state{};
+        if (esp_ota_get_state_partition(running, &state) == ESP_OK) {
+            snap.pendingVerify = (state == ESP_OTA_IMG_PENDING_VERIFY);
+        }
+    }
+    return snap;
+}
+
 } // namespace daliMQTT

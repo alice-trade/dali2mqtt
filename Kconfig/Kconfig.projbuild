@@ -295,22 +295,4 @@ menu "DALI MQTT Bridge Settings"
                     This can be overridden in the WebUI.
 
     endmenu
-
-    menu "OTA / Firmware Update Configuration"
-
-        config DALI2MQTT_OTA_DEFAULT_URL
-            string "Default OTA Manifest URL"
-            default ""
-            help
-                Default URL for manifest releases JSON endpoint.
-
-        config DALI2MQTT_OTA_CHECK_INTERVAL_DAYS
-            int "Automatic OTA Check Interval in Days (0 = Disabled)"
-            default 3
-            range 0 90
-            help
-                Interval in days to automatically check for new firmware updates.
-                Set to 0 to disable automatic background update checks.
-
-    endmenu
 endmenu
