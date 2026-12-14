@@ -121,6 +121,10 @@ inline void DaliDeviceRegistry::endOperation() noexcept {
 inline DaliOperationStatus DaliDeviceRegistry::getOperationStatus() const noexcept {
     return m_operationStatus.load(std::memory_order_acquire);
 }
+
+inline BusHealth DaliDeviceRegistry::checkBusHealth() const noexcept {
+    return m_bus.checkHealth();
+}
 } // namespace daliMQTT
 
 #endif // DALIMQTT_DALIDEVICEREGISTRY_ICC

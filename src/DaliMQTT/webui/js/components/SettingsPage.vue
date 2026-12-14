@@ -4,838 +4,669 @@
   -->
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue';
-import { api, setAuth, clearAuth } from '../api';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import axios from 'axios';
+import { api, clearAuth, getErrorMessage, setAuth } from '../api';
+import { confirmDialog } from '../composables/useConfirm';
+import { toast } from '../composables/useToast';
+import type { ConfigData, OtaInfo, SystemInfo } from '../types';
+import AppIcon from './ui/AppIcon.vue';
+import OtaMaintenancePanel from './OtaMaintenancePanel.vue';
 
-interface DaliBusConfig {
-  enabled: boolean;
-  rx_pin: number;
-  tx_pin: number;
-}
-
-interface ConfigData {
-  wifi_ssid: string;
-  wifi_password?: string;
-  has_wifi_pass?: boolean;
-  mqtt_uri: string;
-  mqtt_user?: string;
-  mqtt_pass?: string;
-  has_mqtt_pass?: boolean;
-  mqtt_ca_cert?: string;
-  has_mqtt_ca_cert?: boolean;
-  client_id: string;
-  mqtt_base_topic: string;
-  http_domain: string;
-  http_user: string;
-  http_pass?: string;
-  has_http_pass?: boolean;
-  syslog_server?: string;
-  syslog_enabled?: boolean;
-  dali_poll_interval_ms?: number;
-  buses?: DaliBusConfig[];
-  hass_discovery_enabled?: boolean;
-  hass_discovery_prefix?: string;
-  raw_monitor_enabled?: boolean;
-}
-
-interface OtaState {
-  installed_version: string;
-  running_partition?: string;
-  pending_verify?: boolean;
-  is_updating: boolean;
-  status?: string;
-  percentage?: number;
-  last_error?: string;
-}
-
-const props = defineProps<{
-  isProvisioning?: boolean;
+const emit = defineEmits<{
+  dirty: [value: boolean];
+  logout: [notice: string];
+  'info-updated': [info: SystemInfo];
 }>();
 
-const config = ref<ConfigData>({
+type SettingsTab = 'network' | 'mqtt' | 'dali' | 'system';
+
+const TABS: { id: SettingsTab; label: string }[] = [
+  { id: 'network', label: 'Network' },
+  { id: 'mqtt', label: 'MQTT & HA' },
+  { id: 'dali', label: 'DALI Bus' },
+  { id: 'system', label: 'System & OTA' },
+];
+
+const activeTab = ref<SettingsTab>('network');
+const networkType = ref('Wi-Fi');
+const otaInfo = ref<OtaInfo | undefined>(undefined);
+
+const loading = ref(true);
+const saving = ref(false);
+const rebootNotice = ref('');
+const certMarkedForRemoval = ref(false);
+const certInput = ref<HTMLInputElement | null>(null);
+const errors = reactive<Record<string, string>>({});
+
+let reconnectTimer: ReturnType<typeof setInterval> | null = null;
+let reconnectDelay: ReturnType<typeof setTimeout> | null = null;
+
+const emptyConfig = (): ConfigData => ({
   wifi_ssid: '',
+  wifi_password: '',
+  has_wifi_pass: false,
   mqtt_uri: '',
   mqtt_user: '',
+  mqtt_pass: '',
+  has_mqtt_pass: false,
   mqtt_ca_cert: '',
+  has_mqtt_ca_cert: false,
   client_id: '',
   mqtt_base_topic: '',
   http_domain: '',
   http_user: '',
+  http_pass: '',
+  has_http_pass: false,
   syslog_server: '',
   syslog_enabled: false,
-  dali_poll_interval_ms: 200000,
-  buses: [{ enabled: false, rx_pin: -1, tx_pin: -1 }],
+  dali_poll_interval_ms: 300000,
+  buses: [{ enabled: true, rx_pin: -1, tx_pin: -1 }],
   hass_discovery_enabled: false,
   hass_discovery_prefix: 'homeassistant',
   raw_monitor_enabled: false,
 });
 
-const otaInfo = ref<OtaState>({
-  installed_version: '',
-  running_partition: '',
-  pending_verify: false,
-  is_updating: false,
-  status: 'idle',
-  percentage: 0,
-  last_error: '',
+const config = ref<ConfigData>(emptyConfig());
+const pristine = ref<ConfigData>(emptyConfig());
+const pollSeconds = ref(300);
+const pristinePollSeconds = ref(300);
+
+const cloneConfig = (src: ConfigData): ConfigData => ({
+  ...src,
+  buses: src.buses ? src.buses.map((b) => ({ ...b })) : [{ enabled: false, rx_pin: -1, tx_pin: -1 }],
 });
 
-const daliPollSeconds = ref(200.0);
-const loadedHttpUser = ref('');
-const loading = ref(true);
-const message = ref('');
-const isError = ref(false);
+const isEthernet = computed(() => networkType.value === 'Ethernet');
 
-const selectedFirmwareFile = ref<File | null>(null);
-const uploadProgress = ref(0);
-const otaUpdating = ref(false);
-const otaError = ref(false);
-const otaStatusText = ref('');
-let otaProgressTimer: ReturnType<typeof setInterval> | undefined;
-let otaReconnectTimer: ReturnType<typeof setInterval> | undefined;
-let rebootDelayTimer: ReturnType<typeof setTimeout> | undefined;
-
-const tabs = [
-  { id: 'wifi', label: 'WiFi', icon: '📡' },
-  { id: 'mqtt', label: 'MQTT', icon: '🌐' },
-  { id: 'dali', label: 'DALI Bus', icon: '💡' },
-  { id: 'system', label: 'System', icon: '⚙️' },
-  { id: 'logging', label: 'Maintenance', icon: '🔄' }
-];
-const activeTab = ref(tabs[0].id);
-const networkType = ref('Wi-Fi');
-const visibleTabs = computed(() =>
-  networkType.value === 'Ethernet' ? tabs.filter(t => t.id !== 'wifi') : tabs
-);
-
-const loadConfig = async (preserveMessage: boolean = false) => {
-  loading.value = true;
-  if (!preserveMessage) {
-    message.value = '';
+const willReboot = computed(() => {
+  const c = config.value;
+  const p = pristine.value;
+  if (!isEthernet.value && (c.wifi_ssid !== p.wifi_ssid || Boolean(c.wifi_password))) return true;
+  if (
+      c.mqtt_uri !== p.mqtt_uri ||
+      (c.mqtt_user || '') !== (p.mqtt_user || '') ||
+      Boolean(c.mqtt_pass) ||
+      c.mqtt_base_topic !== p.mqtt_base_topic ||
+      c.client_id !== p.client_id ||
+      Boolean(c.mqtt_ca_cert) ||
+      certMarkedForRemoval.value ||
+      c.http_domain !== p.http_domain ||
+      (c.syslog_server || '') !== (p.syslog_server || '') ||
+      Boolean(c.syslog_enabled) !== Boolean(p.syslog_enabled) ||
+      (c.hass_discovery_prefix || '') !== (p.hass_discovery_prefix || '') ||
+      Boolean(c.raw_monitor_enabled) !== Boolean(p.raw_monitor_enabled)
+  ) {
+    return true;
   }
+  const cb = c.buses?.[0];
+  const pb = p.buses?.[0];
+  return !!(cb && pb && (cb.enabled !== pb.enabled || cb.rx_pin !== pb.rx_pin || cb.tx_pin !== pb.tx_pin));
+  
+});
+
+const isDirty = computed(() => {
+  if (willReboot.value) return true;
+  const c = config.value;
+  const p = pristine.value;
+  return (
+      c.http_user !== p.http_user ||
+      Boolean(c.http_pass) ||
+      Boolean(c.hass_discovery_enabled) !== Boolean(p.hass_discovery_enabled) ||
+      Math.round(pollSeconds.value * 1000) !== Math.round(pristinePollSeconds.value * 1000)
+  );
+});
+
+watch(isDirty, (val) => emit('dirty', val), { immediate: true });
+
+const clearErrors = () => {
+  for (const k of Object.keys(errors)) delete errors[k];
+};
+
+const loadConfig = async () => {
+  loading.value = true;
+  clearErrors();
   try {
     const [cfgRes, infoRes] = await Promise.all([api.getConfig(), api.getInfo()]);
-    config.value = cfgRes.data;
-    config.value.wifi_password = '';
-    config.value.mqtt_pass = '';
-    config.value.http_pass = '';
-    config.value.mqtt_ca_cert = '';
-    loadedHttpUser.value = cfgRes.data.http_user || '';
+    const loaded: ConfigData = {
+      ...emptyConfig(),
+      ...cfgRes.data,
+      wifi_password: '',
+      mqtt_pass: '',
+      http_pass: '',
+      mqtt_ca_cert: '',
+    };
+    config.value = cloneConfig(loaded);
+    pristine.value = cloneConfig(loaded);
+    certMarkedForRemoval.value = false;
+
+    pollSeconds.value = (loaded.dali_poll_interval_ms || 300000) / 1000;
+    pristinePollSeconds.value = pollSeconds.value;
+
     networkType.value = infoRes.data.network_type || 'Wi-Fi';
-    if (networkType.value === 'Ethernet' && activeTab.value === 'wifi') {
-      activeTab.value = 'mqtt';
-    }
-    if (config.value.dali_poll_interval_ms) {
-      daliPollSeconds.value = config.value.dali_poll_interval_ms / 1000.0;
-    }
-    if (infoRes.data.ota) {
-      otaInfo.value = infoRes.data.ota;
-      if (otaInfo.value.is_updating) {
-        startOtaPolling();
-      }
-    }
-  } catch (e) {
-    message.value = 'Failed to load configuration.';
-    isError.value = true;
+    otaInfo.value = infoRes.data.ota;
+    emit('info-updated', infoRes.data);
+  } catch (err) {
+    toast.error(getErrorMessage(err, 'Failed to load settings'));
   } finally {
     loading.value = false;
   }
 };
 
-const handleFirmwareFileSelect = (event: Event) => {
-  const target = event.target as HTMLInputElement;
-  otaError.value = false;
-  otaStatusText.value = '';
-  selectedFirmwareFile.value = target.files && target.files.length > 0 ? target.files[0] : null;
-};
-
-const handleUploadFirmware = async () => {
-  const file = selectedFirmwareFile.value;
-  if (!file) {
-    return;
-  }
-
-  if (!confirm(`Flash firmware "${file.name}" (${(file.size / 1024).toFixed(1)} KB)? The bridge will reboot when completed.`)) {
-    return;
-  }
-
-  otaUpdating.value = true;
-  otaError.value = false;
-  uploadProgress.value = 0;
-  otaStatusText.value = 'Uploading and flashing firmware...';
-
-  try {
-    await api.uploadFirmware(file, (pct) => {
-      uploadProgress.value = pct;
-      otaStatusText.value = pct < 100
-        ? `Uploading and flashing firmware (${pct}%)...`
-        : 'Verifying firmware image...';
-    });
-    uploadProgress.value = 100;
-    otaStatusText.value = 'Firmware flashed successfully! Device is rebooting...';
-    waitForDeviceReboot();
-  } catch (e: any) {
-    otaUpdating.value = false;
-    otaError.value = true;
-    const serverMsg = typeof e?.response?.data === 'string'
-      ? e.response.data
-      : e?.response?.data?.message;
-    otaStatusText.value = serverMsg || 'Firmware upload failed. Verify the .bin file and try again.';
-  }
-};
-
-const startOtaPolling = () => {
-  if (otaProgressTimer) clearInterval(otaProgressTimer);
-  otaUpdating.value = true;
-  otaError.value = false;
-  let offlineStrikes = 0;
-
-  otaProgressTimer = setInterval(async () => {
-    try {
-      const res = await api.getInfo();
-      if (res.data.ota) {
-        otaInfo.value = res.data.ota;
-      }
-      const status = otaInfo.value.status;
-      if (status === 'success') {
-        clearInterval(otaProgressTimer);
-        otaProgressTimer = undefined;
-        otaError.value = false;
-        otaStatusText.value = 'Update finalized successfully! Device is rebooting...';
-        waitForDeviceReboot();
-      } else if (status === 'failed') {
-        clearInterval(otaProgressTimer);
-        otaProgressTimer = undefined;
-        otaUpdating.value = false;
-        otaError.value = true;
-        otaStatusText.value = otaInfo.value.last_error || 'Firmware update failed.';
-      } else if (otaInfo.value.is_updating || status === 'in_progress') {
-        uploadProgress.value = otaInfo.value.percentage ?? 0;
-        otaStatusText.value = `Flashing firmware (${uploadProgress.value}%)...`;
-      } else {
-        clearInterval(otaProgressTimer);
-        otaProgressTimer = undefined;
-        otaUpdating.value = false;
-        otaError.value = true;
-        otaStatusText.value = `Update did not complete (status: ${status || 'unknown'}).`;
-      }
-    } catch {
-      offlineStrikes++;
-      otaStatusText.value = `Device is restarting with new firmware (attempting reconnect ${offlineStrikes})...`;
-      if (offlineStrikes >= 3) {
-        waitForDeviceReboot();
-      }
+const handleCertUpload = (e: Event) => {
+  const input = e.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (typeof reader.result === 'string') {
+      config.value.mqtt_ca_cert = reader.result;
+      certMarkedForRemoval.value = false;
     }
-  }, 2000);
+  };
+  reader.readAsText(file);
+  input.value = '';
 };
 
-const waitForDeviceReboot = () => {
-  if (otaProgressTimer) {
-    clearInterval(otaProgressTimer);
-    otaProgressTimer = undefined;
-  }
-  if (otaReconnectTimer) {
-    clearInterval(otaReconnectTimer);
-  }
-  otaReconnectTimer = setInterval(async () => {
-    try {
-      await api.getInfo();
-      if (otaReconnectTimer) {
-        clearInterval(otaReconnectTimer);
-        otaReconnectTimer = undefined;
-      }
-      otaStatusText.value = 'Device is online! Reloading interface...';
-      setTimeout(() => window.location.reload(), 1500);
-    } catch (e: any) {
-      if (e?.response?.status === 401) {
-        if (otaReconnectTimer) {
-          clearInterval(otaReconnectTimer);
-          otaReconnectTimer = undefined;
-        }
-        window.location.reload();
-      }
-    }
-  }, 3000);
-};
-
-const handleCertFileUpload = (event: Event) => {
-  const target = event.target as HTMLInputElement;
-  if (target.files && target.files.length > 0) {
-    const file = target.files[0];
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      if (e.target?.result) {
-        config.value.mqtt_ca_cert = e.target.result as string;
-      }
-    };
-    reader.readAsText(file);
-  }
-};
-
-const validateForm = (): boolean => {
-  if (networkType.value !== 'Ethernet' && !config.value.wifi_ssid) {
-    activeTab.value = 'wifi';
-    message.value = 'SSID is required for Wi-Fi.';
+const validate = (): boolean => {
+  clearErrors();
+  if (!isEthernet.value && !config.value.wifi_ssid.trim()) {
+    errors.wifi_ssid = 'Required';
+    activeTab.value = 'network';
     return false;
   }
-  if (!config.value.mqtt_uri) {
+  const uri = config.value.mqtt_uri.trim();
+  if (!uri) {
+    errors.mqtt_uri = 'Required';
     activeTab.value = 'mqtt';
-    message.value = 'MQTT Broker URI is required.';
+    return false;
+  } else if (!/^(mqtt|mqtts|ssl|ws|wss):\/\/.+/i.test(uri)) {
+    errors.mqtt_uri = 'Use mqtt:// or mqtts:// scheme';
+    activeTab.value = 'mqtt';
     return false;
   }
-  if (!config.value.client_id) {
-    activeTab.value = 'system';
-    message.value = 'Client ID is required.';
+  if (!config.value.client_id.trim()) {
+    errors.client_id = 'Required';
+    activeTab.value = 'mqtt';
     return false;
   }
-  if (!config.value.http_user) {
-    activeTab.value = 'system';
-    message.value = 'WebUI Username is required.';
-    return false;
-  }
-  if (!daliPollSeconds.value) {
+  if (!Number.isFinite(pollSeconds.value) || pollSeconds.value < 0.5) {
+    errors.poll = 'Min 0.5 s';
     activeTab.value = 'dali';
-    message.value = 'Bus Sync Interval is required.';
+    return false;
+  }
+  if (!config.value.http_user.trim()) {
+    errors.http_user = 'Required';
+    activeTab.value = 'system';
+    return false;
+  }
+  if (config.value.syslog_enabled && !config.value.syslog_server?.trim()) {
+    errors.syslog_server = 'Required';
+    activeTab.value = 'system';
     return false;
   }
   return true;
 };
 
-const saveConfig = async () => {
-  isError.value = true;
+const waitForReconnect = () => {
+  reconnectDelay = setTimeout(() => {
+    reconnectTimer = setInterval(async () => {
+      try {
+        await api.getInfo();
+        if (reconnectTimer) clearInterval(reconnectTimer);
+        reconnectTimer = null;
+        window.location.reload();
+      } catch (err) {
+        if (axios.isAxiosError(err) && err.response?.status === 401) {
+          if (reconnectTimer) clearInterval(reconnectTimer);
+          reconnectTimer = null;
+          window.location.reload();
+        }
+      }
+    }, 2500);
+  }, 2000);
+};
 
-  if (!validateForm()) return;
+const handleDiscard = () => {
+  config.value = cloneConfig(pristine.value);
+  pollSeconds.value = pristinePollSeconds.value;
+  certMarkedForRemoval.value = false;
+  clearErrors();
+};
 
-  if (!confirm('Save settings and apply changes?')) {
-    return;
+const handleSave = async () => {
+  if (!validate()) return;
+
+  if (willReboot.value) {
+    const ok = await confirmDialog({
+      title: 'Save & reboot',
+      message: 'These changes require a device restart to take effect.',
+      confirmText: 'Save & Reboot',
+    });
+    if (!ok) return;
   }
 
-  loading.value = true;
-  message.value = '';
-
-  const payload: ConfigData = { ...config.value };
-  payload.dali_poll_interval_ms = Math.round(daliPollSeconds.value * 1000);
+  saving.value = true;
+  const payload: Partial<ConfigData> = {
+    ...config.value,
+    wifi_ssid: config.value.wifi_ssid.trim(),
+    mqtt_uri: config.value.mqtt_uri.trim(),
+    mqtt_base_topic: config.value.mqtt_base_topic.trim() || 'dali_bridge',
+    client_id: config.value.client_id.trim(),
+    http_domain: config.value.http_domain.trim() || 'dalimqtt',
+    http_user: config.value.http_user.trim(),
+    syslog_server: (config.value.syslog_server || '').trim(),
+    hass_discovery_prefix: (config.value.hass_discovery_prefix || '').trim() || 'homeassistant',
+    dali_poll_interval_ms: Math.round(pollSeconds.value * 1000),
+  };
 
   if (!payload.wifi_password) delete payload.wifi_password;
   if (!payload.mqtt_pass) delete payload.mqtt_pass;
   if (!payload.http_pass) delete payload.http_pass;
-  if (!payload.mqtt_ca_cert && config.value.has_mqtt_ca_cert) {
+
+  if (certMarkedForRemoval.value) {
+    payload.mqtt_ca_cert = '';
+  } else if (!payload.mqtt_ca_cert && config.value.has_mqtt_ca_cert) {
     delete payload.mqtt_ca_cert;
   }
+
+  const userChanged = payload.http_user !== pristine.value.http_user;
+  const passChanged = Boolean(config.value.http_pass);
+  const domainChanged = payload.http_domain !== pristine.value.http_domain;
+  const wifiChanged = !isEthernet.value && payload.wifi_ssid !== pristine.value.wifi_ssid;
+
   try {
-    const response = await api.saveConfig(payload);
-    const savedMsg = response.data.message || 'Settings saved successfully!';
-    const willReboot = Boolean(response.data.reboot);
-    const userChanged = payload.http_user !== loadedHttpUser.value;
-    const passChanged = Boolean(payload.http_pass);
+    const res = await api.saveConfig(payload);
 
     if (passChanged) {
-      const newToken = setAuth(payload.http_user, payload.http_pass!);
-      localStorage.setItem('auth', newToken);
+      const token = setAuth(payload.http_user!, config.value.http_pass!);
+      localStorage.setItem('auth', token);
     } else if (userChanged) {
       clearAuth();
       localStorage.removeItem('auth');
     }
 
-    message.value = savedMsg;
-    isError.value = false;
-
-    if (willReboot) {
-      if (props.isProvisioning) {
-        message.value = 'Settings saved. Device is restarting and connecting to your network...';
+    if (res.data.reboot) {
+      emit('dirty', false);
+      if (domainChanged || wifiChanged) {
+        rebootNotice.value = `Rebooting. Open http://${payload.http_domain}.local once online.`;
       } else {
-        rebootDelayTimer = setTimeout(() => waitForDeviceReboot(), 2000);
+        rebootNotice.value = 'Settings saved. Waiting for device reboot…';
+        waitForReconnect();
       }
       return;
     }
 
     if (userChanged && !passChanged) {
-      message.value = 'Settings saved. Please log in with your new username...';
-      rebootDelayTimer = setTimeout(() => window.location.reload(), 1200);
+      emit('dirty', false);
+      emit('logout', 'Username updated — sign in again');
       return;
     }
 
-    await loadConfig(true);
-  } catch (e) {
-    message.value = 'Failed to save configuration.';
-    isError.value = true;
+    toast.success('Settings saved');
+    await loadConfig();
+  } catch (err) {
+    toast.error(getErrorMessage(err, 'Failed to save settings'));
   } finally {
-    loading.value = false;
+    saving.value = false;
   }
 };
 
-onMounted(() => loadConfig());
+onMounted(() => void loadConfig());
+
 onUnmounted(() => {
-  if (otaProgressTimer) clearInterval(otaProgressTimer);
-  if (otaReconnectTimer) clearInterval(otaReconnectTimer);
-  if (rebootDelayTimer) clearTimeout(rebootDelayTimer);
+  if (reconnectTimer) clearInterval(reconnectTimer);
+  if (reconnectDelay) clearTimeout(reconnectDelay);
+  emit('dirty', false);
 });
 </script>
 
 <template>
-  <article :aria-busy="loading">
-    <header>
-      <h3 v-if="isProvisioning" style="margin-bottom: 0;">Initial Configuration</h3>
-      <h3 v-else style="margin-bottom: 0;">System Settings</h3>
-      <p v-if="isProvisioning" style="color: var(--pico-muted-color); font-size: 0.9em; margin-top: 0.5rem; margin-bottom: 0;">
-        Please configure your device's {{ networkType === 'Ethernet' ? 'MQTT and System' : 'WiFi and MQTT' }} settings to complete the initial setup.
-      </p>
-    </header>
+  <section class="page">
+    <div class="page-head">
+      <h1>Settings</h1>
+    </div>
 
-    <form @submit.prevent="saveConfig">
-      <div class="settings-layout">
+    <div v-if="rebootNotice" class="panel panel-pad row">
+      <AppIcon name="refresh" :size="16" class="spin" />
+      <span>{{ rebootNotice }}</span>
+    </div>
 
-        <!-- Sidebar -->
-        <aside class="settings-sidebar">
-          <nav>
-            <ul>
-              <li v-for="tab in visibleTabs" :key="tab.id">
-                <a href="#"
-                   @click.prevent="activeTab = tab.id"
-                   :class="{ active: activeTab === tab.id }">
-                  <span class="tab-icon">{{ tab.icon }}</span>
-                  <span class="tab-label">{{ tab.label }}</span>
-                </a>
-              </li>
-            </ul>
-          </nav>
-        </aside>
+    <div v-else-if="loading" class="panel empty">
+      <AppIcon name="refresh" :size="18" class="spin" />
+    </div>
 
-        <!-- Content Area -->
-        <div class="settings-content">
-
-          <!-- WiFi -->
-          <section v-if="networkType !== 'Ethernet'" v-show="activeTab === 'wifi'">
-            <h4 class="section-title">WiFi Settings</h4>
-
-            <label for="ssid">SSID <span class="required">*</span></label>
-            <input type="text" id="ssid" v-model="config.wifi_ssid">
-
-            <label for="wifi_pass">Password</label>
-            <input type="password" id="wifi_pass" v-model="config.wifi_password"
-                   :placeholder="config.has_wifi_pass ? 'Leave blank to keep unchanged' : 'Enter password'">
-          </section>
-
-          <!-- MQTT -->
-          <section v-show="activeTab === 'mqtt'">
-            <h4 class="section-title">MQTT Settings</h4>
-
-            <label for="mqtt_uri">Broker URI <span class="required">*</span></label>
-            <input type="text" id="mqtt_uri" v-model="config.mqtt_uri" placeholder="mqtts://host:8883">
-
-            <div class="grid">
-              <div>
-                <label for="mqtt_user">Username</label>
-                <input type="text" id="mqtt_user" v-model="config.mqtt_user">
-              </div>
-              <div>
-                <label for="mqtt_pass">Password</label>
-                <input type="password" id="mqtt_pass" v-model="config.mqtt_pass"
-                       :placeholder="config.has_mqtt_pass ? 'Leave blank to keep unchanged' : 'Enter mqtt password'">
-              </div>
-            </div>
-
-            <label for="mqtt_ca_cert">TLS CA Certificate (PEM)</label>
-            <div v-if="config.has_mqtt_ca_cert && !config.mqtt_ca_cert" class="cert-installed-badge">
-              <span>🔒 The CA certificate is installed</span>
-              <button type="button" class="outline secondary" style="width: auto; padding: 0.2rem 0.5rem; margin: 0;"
-                      @click="config.mqtt_ca_cert = ''; config.has_mqtt_ca_cert = false;">
-                Detach certificate
-              </button>
-            </div>
-            <textarea
-                id="mqtt_ca_cert"
-                v-model="config.mqtt_ca_cert"
-                rows="4"
-                :placeholder="config.has_mqtt_ca_cert ? 'Leave blank to keep unchanged' : '-----BEGIN CERTIFICATE----- ...'"
-                style="font-family: monospace; font-size: 0.8rem; white-space: pre;">
-            </textarea>
-
-            <label for="cert_upload">
-              Upload Certificate File:
-              <input type="file" id="cert_upload" @change="handleCertFileUpload" accept=".pem,.crt,.cer">
-            </label>
-            <small>Required for secure MQTT connections. Ensure the broker URI matches the certificate CN.</small>
-
-            <label for="mqtt_base" style="margin-top: 1.5rem;">Base Topic</label>
-            <input type="text" id="mqtt_base" v-model="config.mqtt_base_topic">
-
-            <label for="hass_discovery">
-              <input type="checkbox" id="hass_discovery" role="switch" v-model="config.hass_discovery_enabled" />
-              Home Assistant Discovery
-            </label>
-            <small>Automatically publish configuration topics for Home Assistant.</small>
-            <div v-if="config.hass_discovery_enabled" style="margin-top: 0.5rem; margin-left: 1rem;">
-              <label for="hass_prefix">Discovery Prefix</label>
-              <input type="text" id="hass_prefix" v-model="config.hass_discovery_prefix" placeholder="homeassistant">
-              <small>Default prefix is "homeassistant". Change only if modified in HA configuration.yaml.</small>
-            </div>
-          </section>
-
-          <!-- DALI -->
-          <section v-show="activeTab === 'dali'">
-            <h4 class="section-title">DALI Bus Setup</h4>
-
-            <div class="bus-card" v-for="(bus, index) in config.buses" :key="index">
-              <label :for="`bus${index}_enabled`">
-                <input type="checkbox" :id="`bus${index}_enabled`" role="switch" v-model="bus.enabled" />
-                <strong>Enable DALI Driver {{ index + 1 }}</strong>
-              </label>
-
-              <div class="grid" v-if="bus.enabled" style="margin-top: 1rem;">
-                <div>
-                  <label :for="`bus${index}_rx`">RX Pin (GPIO)</label>
-                  <input type="number" :id="`bus${index}_rx`" v-model.number="bus.rx_pin" min="-1" max="48">
-                </div>
-                <div>
-                  <label :for="`bus${index}_tx`">TX Pin (GPIO)</label>
-                  <input type="number" :id="`bus${index}_tx`" v-model.number="bus.tx_pin" min="-1" max="48">
-                </div>
-              </div>
-            </div>
-
-            <label for="poll_sec" style="margin-top: 1.5rem;">Bus Sync Interval (Seconds) <span class="required">*</span></label>
-            <input type="number" id="poll_sec" v-model="daliPollSeconds" min="0.5" step="0.1">
-            <small>How often the bridge polls devices for sync status updates.</small>
-
-            <label for="raw_monitor" style="margin-top: 1.5rem;">
-              <input type="checkbox" id="raw_monitor" role="switch" v-model="config.raw_monitor_enabled" />
-              Raw DALI Bus Monitor
-            </label>
-            <small>Publish all raw bus frames (TX, RX, collisions) to <code>{{ config.mqtt_base_topic || 'dali_bridge' }}/raw/monitor</code>.</small>
-          </section>
-
-          <!-- System & Web UI -->
-          <section v-show="activeTab === 'system'">
-            <h4 class="section-title">System & Web UI</h4>
-
-            <label for="http_domain">WebUI mDNS Domain</label>
-            <input type="text" id="http_domain" v-model="config.http_domain">
-            <small>This value is used as the mDNS address (http://{{ config.http_domain || 'dalimqtt' }}.local).</small>
-
-            <label for="client_id" style="margin-top: 1.5rem;">Client ID <span class="required">*</span></label>
-            <input type="text" id="client_id" v-model="config.client_id">
-            <small>Used as ID for MQTT Client ID, Home Assistant Discovery, mDNS Device Name.</small>
-
-            <div class="grid" style="margin-top: 1.5rem;">
-              <div>
-                <label for="http_user">WebUI Username <span class="required">*</span></label>
-                <input type="text" id="http_user" v-model="config.http_user">
-              </div>
-              <div>
-                <label for="http_pass">WebUI Password</label>
-                <input type="password" id="http_pass" v-model="config.http_pass"
-                       :placeholder="config.has_http_pass ? 'Leave blank to keep unchanged' : 'Enter new password'">
-              </div>
-            </div>
-          </section>
-
-          <!-- Logging & OTA -->
-          <section v-show="activeTab === 'logging'">
-            <h4 class="section-title">Maintenance & Updates</h4>
-
-            <!-- Syslog -->
-            <div class="card-like">
-              <label for="syslog_enabled">
-                <input type="checkbox" id="syslog_enabled" role="switch" v-model="config.syslog_enabled" />
-                <strong>Enable Remote Syslog</strong>
-              </label>
-
-              <label for="syslog_server" style="margin-top: 1rem;">Syslog Server Address</label>
-              <input type="text" id="syslog_server" v-model="config.syslog_server" placeholder="e.g., 192.168.1.100" :disabled="!config.syslog_enabled">
-              <small>UDP port 514 RFC-5424 stream.</small>
-            </div>
-
-            <div class="card-like ota-dashboard" style="margin-top: 1.5rem;">
-              <header class="ota-header">
-                <div>
-                  <strong>Firmware Update</strong>
-                </div>
-                <div class="version-badges">
-                  <span v-if="otaInfo.installed_version" class="badge badge-installed">v{{ otaInfo.installed_version }}</span>
-                  <span v-if="otaInfo.running_partition" class="badge badge-uptodate">{{ otaInfo.running_partition }}</span>
-                  <span v-if="otaInfo.pending_verify" class="badge badge-update">Pending verify</span>
-                </div>
-              </header>
-
-              <div v-if="otaUpdating || otaInfo.is_updating" class="ota-progress-zone">
-                <label>{{ otaStatusText || 'Flashing firmware to memory...' }}</label>
-                <progress :value="uploadProgress" max="100"></progress>
-                <small class="muted-warning">⚠️ Do not disconnect power during installation</small>
-              </div>
-
-              <div v-else class="ota-actions-grid">
-                <label for="firmware_file">Firmware Binary</label>
-                <input type="file"
-                       id="firmware_file"
-                       accept=".bin,application/octet-stream"
-                       :disabled="otaUpdating || loading"
-                       @change="handleFirmwareFileSelect" />
-
-                <div v-if="selectedFirmwareFile" class="file-summary-card">
-                  <div class="file-info-row">
-                    <span>{{ selectedFirmwareFile.name }}</span>
-                    <span>{{ (selectedFirmwareFile.size / 1024).toFixed(1) }} KB</span>
-                  </div>
-                </div>
-
-                <button type="button"
-                        class="contrast manual-install-btn"
-                        @click="handleUploadFirmware"
-                        :disabled="!selectedFirmwareFile || otaUpdating || loading">
-                  Upload &amp; Flash Firmware
-                </button>
-
-                <div v-if="otaStatusText" class="ota-status-info">
-                  <span :class="{ 'error-msg': otaError }">{{ otaStatusText }}</span>
-                </div>
-              </div>
-            </div>
-
-          </section>
-
-        </div>
-      </div>
-
-      <footer class="form-actions">
-        <button type="submit" :disabled="loading || otaUpdating">
-          {{ isProvisioning ? 'Save and Complete Setup' : 'Save Settings' }}
+    <div v-else class="settings-layout">
+      <nav class="settings-nav" aria-label="Settings sections">
+        <button
+            v-for="t in TABS"
+            :key="t.id"
+            type="button"
+            class="settings-tab"
+            :class="{ active: activeTab === t.id }"
+            @click="activeTab = t.id"
+        >
+          {{ t.label }}
         </button>
-        <p v-if="message" class="status-message" :class="{ 'error-msg': isError, 'success-msg': !isError }">
-          {{ message }}
-        </p>
-      </footer>
+      </nav>
 
-    </form>
-  </article>
+      <div class="settings-body">
+        <form class="panel" @submit.prevent="handleSave">
+          <div v-show="activeTab === 'network'" class="panel-pad section-fields">
+            <template v-if="!isEthernet">
+              <div class="field">
+                <label class="label" for="cfg-ssid">Wi-Fi SSID <span class="req">*</span></label>
+                <input id="cfg-ssid" v-model="config.wifi_ssid" type="text" class="input" :class="{ invalid: errors.wifi_ssid }" />
+                <span v-if="errors.wifi_ssid" class="error-text">{{ errors.wifi_ssid }}</span>
+              </div>
+
+              <div class="field">
+                <label class="label" for="cfg-wpass">Wi-Fi Password</label>
+                <input
+                    id="cfg-wpass"
+                    v-model="config.wifi_password"
+                    type="password"
+                    class="input"
+                    :placeholder="config.has_wifi_pass ? 'Unchanged' : 'Enter password'"
+                    autocomplete="new-password"
+                />
+              </div>
+            </template>
+
+            <div v-else class="banner">
+              <span class="secondary-text">Interface: Ethernet (DHCP)</span>
+            </div>
+
+            <div class="field">
+              <label class="label" for="cfg-mdns">mDNS Domain</label>
+              <input id="cfg-mdns" v-model="config.http_domain" type="text" class="input mono" />
+              <span class="hint mono">http://{{ config.http_domain || 'dalimqtt' }}.local</span>
+            </div>
+          </div>
+
+          <div v-show="activeTab === 'mqtt'" class="panel-pad section-fields">
+            <div class="field">
+              <label class="label" for="cfg-uri">Broker URI <span class="req">*</span></label>
+              <input
+                  id="cfg-uri"
+                  v-model="config.mqtt_uri"
+                  type="text"
+                  class="input mono"
+                  :class="{ invalid: errors.mqtt_uri }"
+                  placeholder="mqtts://host:8883"
+              />
+              <span v-if="errors.mqtt_uri" class="error-text">{{ errors.mqtt_uri }}</span>
+            </div>
+
+            <div class="field-grid">
+              <div class="field">
+                <label class="label" for="cfg-muser">Username</label>
+                <input id="cfg-muser" v-model="config.mqtt_user" type="text" class="input" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label class="label" for="cfg-mpass">Password</label>
+                <input
+                    id="cfg-mpass"
+                    v-model="config.mqtt_pass"
+                    type="password"
+                    class="input"
+                    :placeholder="config.has_mqtt_pass ? 'Unchanged' : ''"
+                    autocomplete="new-password"
+                />
+              </div>
+            </div>
+
+            <div class="field-grid">
+              <div class="field">
+                <label class="label" for="cfg-topic">Base Topic</label>
+                <input id="cfg-topic" v-model="config.mqtt_base_topic" type="text" class="input mono" />
+              </div>
+              <div class="field">
+                <label class="label" for="cfg-cid">Client ID <span class="req">*</span></label>
+                <input id="cfg-cid" v-model="config.client_id" type="text" class="input mono" :class="{ invalid: errors.client_id }" />
+                <span v-if="errors.client_id" class="error-text">{{ errors.client_id }}</span>
+              </div>
+            </div>
+
+            <div class="field">
+              <div class="row">
+                <label class="label" for="cfg-cert">TLS CA Certificate (PEM)</label>
+                <span class="spacer" />
+                <input ref="certInput" type="file" accept=".pem,.crt,.cer" class="sr-only" @change="handleCertUpload" />
+                <button type="button" class="btn btn-ghost btn-sm" @click="certInput?.click()">
+                  <AppIcon name="upload" :size="13" />
+                  <span>Load file</span>
+                </button>
+              </div>
+
+              <div v-if="config.has_mqtt_ca_cert && !config.mqtt_ca_cert" class="banner">
+                <div class="row">
+                  <AppIcon name="shield" :size="14" />
+                  <span v-if="certMarkedForRemoval" class="error-text">Certificate will be removed on save</span>
+                  <span v-else class="secondary-text">CA certificate installed</span>
+                </div>
+                <button
+                    type="button"
+                    class="btn btn-sm"
+                    @click="certMarkedForRemoval = !certMarkedForRemoval"
+                >
+                  {{ certMarkedForRemoval ? 'Keep' : 'Remove' }}
+                </button>
+              </div>
+
+              <textarea
+                  id="cfg-cert"
+                  v-model="config.mqtt_ca_cert"
+                  rows="3"
+                  class="textarea mono cert-box"
+                  :placeholder="config.has_mqtt_ca_cert ? 'Paste new PEM to replace' : '-----BEGIN CERTIFICATE-----'"
+                  @input="certMarkedForRemoval = false"
+              />
+            </div>
+
+            <div class="divider" />
+
+            <label class="switch">
+              <input v-model="config.hass_discovery_enabled" type="checkbox" />
+              <span>Home Assistant Discovery</span>
+            </label>
+
+            <div v-if="config.hass_discovery_enabled" class="field">
+              <label class="label" for="cfg-haprefix">Discovery Prefix</label>
+              <input id="cfg-haprefix" v-model="config.hass_discovery_prefix" type="text" class="input mono" placeholder="homeassistant" />
+            </div>
+          </div>
+
+          <div v-show="activeTab === 'dali'" class="panel-pad section-fields">
+            <template v-if="config.buses && config.buses[0]">
+              <label class="switch">
+                <input v-model="config.buses[0].enabled" type="checkbox" />
+                <span>Enable DALI Driver 0</span>
+              </label>
+
+              <div v-if="config.buses[0].enabled" class="field-grid">
+                <div class="field">
+                  <label class="label" for="cfg-rx">RX GPIO</label>
+                  <input id="cfg-rx" v-model.number="config.buses[0].rx_pin" type="number" min="-1" max="48" class="input mono" />
+                </div>
+                <div class="field">
+                  <label class="label" for="cfg-tx">TX GPIO</label>
+                  <input id="cfg-tx" v-model.number="config.buses[0].tx_pin" type="number" min="-1" max="48" class="input mono" />
+                </div>
+              </div>
+            </template>
+
+            <div class="field">
+              <label class="label" for="cfg-poll">Poll Interval (seconds) <span class="req">*</span></label>
+              <input
+                  id="cfg-poll"
+                  v-model.number="pollSeconds"
+                  type="number"
+                  min="0.5"
+                  step="0.5"
+                  class="input mono"
+                  :class="{ invalid: errors.poll }"
+              />
+              <span v-if="errors.poll" class="error-text">{{ errors.poll }}</span>
+            </div>
+
+            <div class="divider" />
+
+            <div class="field">
+              <label class="switch">
+                <input v-model="config.raw_monitor_enabled" type="checkbox" />
+                <span>Raw Bus Monitor</span>
+              </label>
+              <span class="hint">
+                Publishes frames to <code>{{ config.mqtt_base_topic || 'dali_bridge' }}/raw/monitor</code>
+              </span>
+            </div>
+          </div>
+
+          <div v-show="activeTab === 'system'" class="panel-pad section-fields">
+            <div class="field-grid">
+              <div class="field">
+                <label class="label" for="cfg-huser">WebUI Username <span class="req">*</span></label>
+                <input id="cfg-huser" v-model="config.http_user" type="text" class="input" :class="{ invalid: errors.http_user }" />
+                <span v-if="errors.http_user" class="error-text">{{ errors.http_user }}</span>
+              </div>
+              <div class="field">
+                <label class="label" for="cfg-hpass">WebUI Password</label>
+                <input
+                    id="cfg-hpass"
+                    v-model="config.http_pass"
+                    type="password"
+                    class="input"
+                    :placeholder="config.has_http_pass ? 'Unchanged' : 'Enter password'"
+                    autocomplete="new-password"
+                />
+              </div>
+            </div>
+
+            <div class="divider" />
+
+            <label class="switch">
+              <input v-model="config.syslog_enabled" type="checkbox" />
+              <span>Remote Syslog</span>
+            </label>
+
+            <div class="field">
+              <label class="label" for="cfg-syslog">Syslog Server</label>
+              <input
+                  id="cfg-syslog"
+                  v-model="config.syslog_server"
+                  type="text"
+                  class="input mono"
+                  :class="{ invalid: errors.syslog_server }"
+                  placeholder="192.168.1.100"
+                  :disabled="!config.syslog_enabled"
+              />
+              <span v-if="errors.syslog_server" class="error-text">{{ errors.syslog_server }}</span>
+              <span class="hint">UDP 514 (RFC 5424)</span>
+            </div>
+          </div>
+
+          <div class="panel-footer form-foot">
+            <span v-if="isDirty && willReboot" class="badge badge-warn">Reboot required</span>
+            <span class="spacer" />
+            <button v-if="isDirty" type="button" class="btn btn-sm" :disabled="saving" @click="handleDiscard">
+              Discard
+            </button>
+            <button type="submit" class="btn btn-primary btn-sm" :disabled="!isDirty || saving">
+              <AppIcon v-if="saving" name="refresh" :size="13" class="spin" />
+              <span>{{ saving ? 'Saving…' : willReboot ? 'Save & Reboot' : 'Save' }}</span>
+            </button>
+          </div>
+        </form>
+
+        <OtaMaintenancePanel v-show="activeTab === 'system'" :ota-info="otaInfo" />
+      </div>
+    </div>
+  </section>
 </template>
 
 <style scoped>
 .settings-layout {
   display: grid;
-  grid-template-columns: 240px 1fr;
-  gap: 2rem;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 20px;
   align-items: start;
 }
 
-.settings-sidebar nav ul {
-  list-style: none;
-  padding: 0;
-  margin: 0;
+.settings-nav {
   display: flex;
   flex-direction: column;
-  gap: 0.5rem;
+  gap: 2px;
 }
 
-.settings-sidebar a {
+.settings-tab {
+  width: 100%;
+  text-align: left;
+  padding: 9px 14px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-secondary);
+  font: 500 0.875rem/1.3 var(--font-sans);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background var(--ease), color var(--ease);
+}
+
+.settings-tab:hover {
+  background: var(--bg-subtle);
+  color: var(--text);
+}
+
+.settings-tab.active {
+  background: var(--bg-elevated);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.settings-body {
   display: flex;
-  align-items: center;
-  padding: 0.75rem 1rem;
-  border-radius: var(--pico-border-radius);
-  color: var(--pico-h2-color);
-  text-decoration: none;
-  transition: all 0.2s ease-in-out;
-  border: 1px solid transparent;
+  flex-direction: column;
+  gap: 14px;
 }
 
-.settings-sidebar a:hover {
-  background-color: var(--pico-muted-background-color);
-}
-
-.settings-sidebar a.active {
-  background-color: var(--pico-primary-background);
-  color: var(--pico-primary-inverse);
-  font-weight: 600;
-  border-color: var(--pico-primary);
-  box-shadow: 0 4px 6px rgba(0,0,0,0.1);
-}
-
-.tab-icon {
-  margin-right: 0.75rem;
-  font-size: 1.2em;
-}
-
-.settings-content {
-  min-height: 400px;
-}
-
-.section-title {
-  margin-top: 0;
-  margin-bottom: 1.5rem;
-  padding-bottom: 0.5rem;
-  border-bottom: 1px solid var(--pico-muted-border-color);
-  color: var(--pico-h1-color);
-}
-
-.required {
-  color: var(--pico-color-red-500);
-}
-
-.bus-card, .card-like {
-  padding: 1.25rem;
-  border: 1px solid var(--pico-muted-border-color);
-  border-radius: var(--pico-border-radius);
-  background-color: var(--pico-form-element-background-color);
-  margin-bottom: 1rem;
-}
-
-.ota-dashboard {
-  background: var(--pico-card-background-color);
-  border: 1px solid var(--pico-card-border-color);
-}
-
-.ota-header {
+.section-fields {
   display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 1.25rem;
-  gap: 1rem;
+  flex-direction: column;
+  gap: 16px;
 }
 
-.version-badges {
-  display: flex;
-  gap: 0.5rem;
-  flex-wrap: wrap;
+.divider {
+  height: 1px;
+  background: var(--border);
+  margin: 2px 0;
 }
 
-.badge {
+.cert-box {
   font-size: 0.75rem;
-  font-weight: 600;
-  padding: 0.25rem 0.6rem;
-  border-radius: 12px;
-  font-family: monospace;
+  white-space: pre;
 }
 
-.badge-installed {
-  background: var(--pico-muted-background-color);
-  color: var(--pico-color);
-  border: 1px solid var(--pico-muted-border-color);
+.form-foot {
+  justify-content: flex-start;
 }
 
-.badge-update {
-  background: var(--pico-color-azure-500);
-  color: #fff;
-}
-
-.badge-uptodate {
-  background: var(--pico-color-green-500);
-  color: #fff;
-}
-
-.ota-actions-grid {
-  margin-bottom: 1.25rem;
-}
-
-.ota-actions-grid .grid {
-  margin-bottom: 0.5rem;
-}
-
-.ota-status-info {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 0.9em;
-  padding: 0.5rem 0;
-}
-
-.ota-progress-zone {
-  margin-bottom: 1.25rem;
-  padding: 1rem;
-  background: var(--pico-muted-background-color);
-  border-radius: var(--pico-border-radius);
-}
-
-.muted-warning {
-  color: var(--pico-color-amber-500);
-  display: block;
-  margin-top: 0.5rem;
-  font-size: 0.8em;
-}
-
-.manual-install-btn {
-  margin-top: 0.75rem;
-  width: auto;
-  font-size: 0.85em;
-  padding: 0.4rem 0.8rem;
-}
-
-.form-actions {
-  margin-top: 2rem;
-  padding-top: 1.5rem;
-  border-top: 1px solid var(--pico-muted-border-color);
-  display: flex;
-  align-items: center;
-  gap: 1.5rem;
-  flex-wrap: wrap;
-}
-
-.form-actions button {
-  width: auto;
-  margin-bottom: 0;
-}
-
-.status-message {
-  margin: 0;
-  font-weight: bold;
-}
-
-.error-msg {
-  color: var(--pico-color-red-500);
-}
-
-.success-msg {
-  color: var(--pico-color-green-500);
-}
-
-@media (max-width: 768px) {
+@media (max-width: 720px) {
   .settings-layout {
     grid-template-columns: 1fr;
-    gap: 1.5rem;
+    gap: 12px;
   }
 
-  .settings-sidebar nav ul {
+  .settings-nav {
     flex-direction: row;
     overflow-x: auto;
-    padding-bottom: 0.5rem;
+    padding-bottom: 2px;
+    gap: 4px;
   }
 
-  .settings-sidebar a {
-    white-space: nowrap;
-    padding: 0.5rem 1rem;
-  }
-
-  .tab-label {
-    display: none;
-  }
-
-  .tab-icon {
-    margin-right: 0;
-  }
-
-  .ota-header {
-    flex-direction: column;
-  }
-}
-.file-summary-card {
-  margin-top: 1rem;
-  padding: 1rem;
-  background: var(--pico-form-element-background-color);
-  border: 1px solid var(--pico-muted-border-color);
-  border-radius: var(--pico-border-radius);
-}
-
-.file-info-row {
-  display: flex;
-  justify-content: space-between;
-  font-size: 0.85em;
-  font-family: monospace;
-}
-@media (min-width: 480px) and (max-width: 768px) {
-  .tab-label {
-    display: inline;
-  }
-  .tab-icon {
-    margin-right: 0.5rem;
+  .settings-tab {
+    width: auto;
+    padding: 7px 12px;
   }
 }
 </style>

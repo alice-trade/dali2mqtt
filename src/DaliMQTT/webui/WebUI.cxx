@@ -12,6 +12,12 @@ namespace daliMQTT {
 
 static constexpr char TAG[] = "WebServer";
 
+#ifdef DALIMQTT_CONFIGURED_TIMESTAMP
+static constexpr char ASSET_ETAG[] = "\"" DALIMQTT_VERSION "-" DALIMQTT_CONFIGURED_TIMESTAMP "\"";
+#else
+static constexpr char ASSET_ETAG[] = "\"" DALIMQTT_VERSION "\"";
+#endif
+
 extern "C" {
 extern const uint8_t index_html_gz_start[] asm("_binary_index_html_gz_start");
 extern const uint8_t index_html_gz_end[] asm("_binary_index_html_gz_end");
@@ -40,7 +46,7 @@ esp_err_t WebUI::start() {
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.uri_match_fn = httpd_uri_match_wildcard;
-    config.max_uri_handlers = 23;
+    config.max_uri_handlers = 25;
     config.stack_size = 10240;
     config.recv_wait_timeout = 10;
     config.lru_purge_enable = true;
@@ -51,6 +57,7 @@ esp_err_t WebUI::start() {
         {"/api/config", HTTP_GET, ApiHandlers::getConfig, &m_apiCtx},
         {"/api/config", HTTP_POST, ApiHandlers::setConfig, &m_apiCtx},
         {"/api/info", HTTP_GET, ApiHandlers::getInfo, &m_apiCtx},
+        {"/api/system/reboot", HTTP_POST, ApiHandlers::rebootSystem, &m_apiCtx},
         {"/api/dali/devices", HTTP_GET, ApiHandlers::getDaliDevices, &m_apiCtx},
         {"/api/dali/device/control", HTTP_POST, ApiHandlers::controlDaliDevice, &m_apiCtx},
         {"/api/dali/scan", HTTP_POST, ApiHandlers::scanDaliBus, &m_apiCtx},
@@ -62,6 +69,7 @@ esp_err_t WebUI::start() {
         {"/api/dali/groups", HTTP_GET, ApiHandlers::getDaliGroups, &m_apiCtx},
         {"/api/dali/groups", HTTP_POST, ApiHandlers::setDaliGroups, &m_apiCtx},
         {"/api/dali/groups/refresh", HTTP_POST, ApiHandlers::refreshDaliGroups, &m_apiCtx},
+        {"/api/dali/group/control", HTTP_POST, ApiHandlers::controlDaliGroup, &m_apiCtx},
         {"/api/dali/scenes", HTTP_GET, ApiHandlers::getDaliScenes, &m_apiCtx},
         {"/api/dali/scenes", HTTP_POST, ApiHandlers::setDaliScenes, &m_apiCtx},
         {"/api/ota/upload", HTTP_POST, ApiHandlers::uploadOtaFirmware, &m_apiCtx},
@@ -91,6 +99,11 @@ esp_err_t WebUI::staticFileGetHandler(httpd_req_t* req) {
         return ESP_FAIL;
     }
 
+    if (uri == "/favicon.ico") {
+        httpd_resp_set_status(req, "204 No Content");
+        return httpd_resp_send(req, nullptr, 0);
+    }
+
     auto calcSize = [](const uint8_t* start, const uint8_t* end) noexcept -> size_t {
         return static_cast<size_t>(reinterpret_cast<uintptr_t>(end) - reinterpret_cast<uintptr_t>(start));
     };
@@ -117,15 +130,24 @@ esp_err_t WebUI::staticFileGetHandler(httpd_req_t* req) {
         cacheable = false;
     }
 
-    httpd_resp_set_type(req, contentType);
-    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
-
     if (cacheable) {
         httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
-        httpd_resp_set_hdr(req, "ETag", DALIMQTT_VERSION);
+        httpd_resp_set_hdr(req, "ETag", ASSET_ETAG);
+
+        char inmHdr[96]{};
+        if (httpd_req_get_hdr_value_str(req, "If-None-Match", inmHdr, sizeof(inmHdr)) == ESP_OK) {
+            const std::string_view inm(inmHdr);
+            if (inm == ASSET_ETAG || inm.find(ASSET_ETAG) != std::string_view::npos) {
+                httpd_resp_set_status(req, "304 Not Modified");
+                return httpd_resp_send(req, nullptr, 0);
+            }
+        }
     } else {
         httpd_resp_set_hdr(req, "Cache-Control", "no-store, no-cache, must-revalidate");
     }
+
+    httpd_resp_set_type(req, contentType);
+    httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
 
     return httpd_resp_send(req, reinterpret_cast<const char*>(data), size);
 }

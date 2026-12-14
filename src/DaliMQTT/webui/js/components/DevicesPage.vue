@@ -4,259 +4,948 @@
   -->
 
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue';
-import { api } from '../api';
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
+import { api, getErrorMessage } from '../api';
+import { useBusOperation } from '../composables/useBusOperation';
+import { confirmDialog } from '../composables/useConfirm';
+import { toast } from '../composables/useToast';
+import type { DaliDevice, DeviceNames } from '../types';
+import AppIcon from './ui/AppIcon.vue';
 
-interface DaliDevice {
-  long_address: string;
-  short_address: number;
-  type: 'gear' | 'input';
-  available: boolean;
-  gtin?: string;
-  level?: number;
-  lamp_failure?: boolean;
-  dt?: number | null;
-  min?: number;
-  max?: number;
-  on_level?: number;
-  fail_level?: number;
-  supports_tc?: boolean;
-  supports_rgb?: boolean;
-}
+type DeviceFilter = 'all' | 'gear' | 'input' | 'issues';
+
+const props = withDefaults(defineProps<{
+  initialFilter?: DeviceFilter;
+}>(), {
+  initialFilter: 'all',
+});
+
+const busOp = useBusOperation();
 
 const devices = ref<DaliDevice[]>([]);
+const deviceNames = ref<DeviceNames>({});
 const loading = ref(true);
-const currentTab = ref<'gear' | 'input'>('gear');
-const activeActionAddr = ref<string | null>(null);
+const search = ref('');
+const filter = ref<DeviceFilter>(props.initialFilter);
 
-const gears = computed(() => devices.value.filter(d => d.type === 'gear'));
-const inputs = computed(() => devices.value.filter(d => d.type === 'input'));
+const menuOpen = ref(false);
+const menuRef = ref<HTMLElement | null>(null);
 
-const getDeviceTypeStr = (d: DaliDevice) => {
-  if (d.type === 'input') return 'Sensor / Input';
-  if (d.dt === 6) return 'LED (DT6)';
+const expanded = reactive<Record<string, boolean>>({});
+const busyAddr = reactive<Record<string, boolean>>({});
+const blinkingAddr = ref<string | null>(null);
+const draftLevels = reactive<Record<string, number>>({});
+
+const editingAddr = ref<string | null>(null);
+const editingName = ref('');
+const savingName = ref(false);
+let activeEditInput: HTMLInputElement | null = null;
+
+const sliderTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const lastSentLevels: Record<string, number> = {};
+let unsubBus: (() => void) | null = null;
+let isMounted = true;
+
+watch(
+    () => props.initialFilter,
+    (val) => {
+      filter.value = val;
+    },
+);
+
+const gears = computed(() => devices.value.filter((d) => d.type === 'gear'));
+const inputs = computed(() => devices.value.filter((d) => d.type === 'input'));
+const issuesCount = computed(() =>
+    devices.value.filter((d) => !d.available || Boolean(d.lamp_failure)).length,
+);
+
+const displayName = (d: DaliDevice): string => {
+  const custom = deviceNames.value[d.long_address]?.trim();
+  if (custom) return custom;
+  return d.type === 'gear' ? `Light A${d.short_address}` : `Input A${d.short_address}`;
+};
+
+const deviceTypeTag = (d: DaliDevice): string => {
+  if (d.type === 'input') return 'Input';
+  if (d.dt === 6) return 'DT6';
   if (d.dt === 8) {
     const modes: string[] = [];
     if (d.supports_tc) modes.push('CCT');
     if (d.supports_rgb) modes.push('RGB');
-    return `Color DT8 ${modes.length ? '(' + modes.join('/') + ')' : ''}`;
+    return modes.length ? `DT8 ${modes.join('/')}` : 'DT8';
   }
-  return d.dt !== null && d.dt !== undefined ? `Type ${d.dt}` : 'Standard';
+  return d.dt !== null && d.dt !== undefined ? `DT${d.dt}` : 'Gear';
 };
 
-const loadData = async () => {
-  loading.value = true;
+const filteredDevices = computed(() => {
+  const q = search.value.trim().toLowerCase();
+  return devices.value.filter((d) => {
+    if (filter.value === 'gear' && d.type !== 'gear') return false;
+    if (filter.value === 'input' && d.type !== 'input') return false;
+    if (filter.value === 'issues' && d.available && !d.lamp_failure) return false;
+
+    if (!q) return true;
+    const name = (deviceNames.value[d.long_address] || '').toLowerCase();
+    const shortTag = `a${d.short_address}`;
+    return (
+        name.includes(q) ||
+        shortTag.includes(q) ||
+        String(d.short_address) === q ||
+        d.long_address.toLowerCase().includes(q) ||
+        (d.gtin ? d.gtin.toLowerCase().includes(q) : false)
+    );
+  });
+});
+
+const visibleGears = computed(() => filteredDevices.value.filter((d) => d.type === 'gear'));
+const visibleInputs = computed(() => filteredDevices.value.filter((d) => d.type === 'input'));
+
+const getLevel = (d: DaliDevice): number => {
+  if (d.long_address in draftLevels) return draftLevels[d.long_address];
+  return d.level ?? 0;
+};
+
+const loadData = async (silent = false) => {
+  if (!silent) loading.value = true;
   try {
-    const res = await api.getDaliDevices();
-    devices.value = (res.data as DaliDevice[]).sort((a, b) => a.short_address - b.short_address);
-  } catch (e) {
-    console.error('Failed to load devices', e);
+    const [devRes, namesRes] = await Promise.all([api.getDaliDevices(), api.getDaliNames()]);
+    const list = [...devRes.data].sort((a, b) => a.short_address - b.short_address);
+    devices.value = list;
+    deviceNames.value = namesRes.data || {};
+    for (const d of list) {
+      if (d.type === 'gear' && !sliderTimers.has(d.long_address)) {
+        delete draftLevels[d.long_address];
+        delete lastSentLevels[d.long_address];
+      }
+    }
+  } catch (err) {
+    toast.error(getErrorMessage(err, 'Failed to load devices'));
   } finally {
     loading.value = false;
   }
 };
 
-const handlePowerToggle = async (d: DaliDevice, on: boolean) => {
-  activeActionAddr.value = d.long_address;
+
+const handleScan = async () => {
+  menuOpen.value = false;
+  await busOp.runBusOperation('scanning', () => api.daliScan(), 'Bus scan complete');
+};
+
+const handleCommissionGears = async () => {
+  menuOpen.value = false;
+  const ok = await confirmDialog({
+    title: 'Commission luminaires',
+    message: 'Discover unaddressed control gear and assign free short addresses?',
+    confirmText: 'Start',
+  });
+  if (!ok) return;
+  await busOp.runBusOperation('initializing', () => api.daliInitialize(), 'Luminaire commissioning complete');
+};
+
+const handleCommissionInputs = async () => {
+  menuOpen.value = false;
+  const ok = await confirmDialog({
+    title: 'Commission input devices',
+    message: 'Discover unaddressed 24-bit sensors and switches on the bus?',
+    confirmText: 'Start',
+  });
+  if (!ok) return;
+  await busOp.runBusOperation(
+      'initializing',
+      () => api.daliInitializeControlDevices(),
+      'Input commissioning complete',
+  );
+};
+
+const setEditInput = (el: unknown) => {
+  activeEditInput = el instanceof HTMLInputElement ? el : null;
+};
+
+const startEdit = async (d: DaliDevice) => {
+  editingAddr.value = d.long_address;
+  editingName.value = deviceNames.value[d.long_address] || '';
+  await nextTick();
+  activeEditInput?.focus();
+  activeEditInput?.select();
+};
+
+const cancelEdit = () => {
+  editingAddr.value = null;
+  editingName.value = '';
+};
+
+const saveEdit = async (addr: string) => {
+  if (savingName.value) return;
+  const trimmed = editingName.value.trim();
+  const prev = (deviceNames.value[addr] || '').trim();
+  if (trimmed === prev) {
+    cancelEdit();
+    return;
+  }
+
+  savingName.value = true;
+  const cleaned: DeviceNames = {};
+  for (const [k, v] of Object.entries(deviceNames.value)) {
+    const val = v.trim();
+    if (val) cleaned[k] = val;
+  }
+  if (trimmed) {
+    cleaned[addr] = trimmed;
+  } else {
+    delete cleaned[addr];
+  }
+
   try {
-    await api.controlDevice(d.long_address, undefined, on ? 'ON' : 'OFF');
-    d.level = on ? (d.max || 254) : 0;
-  } catch (e) {
-    console.error('Control failed', e);
+    await api.saveDaliNames(cleaned);
+    deviceNames.value = cleaned;
+    cancelEdit();
+    toast.success('Name saved');
+  } catch (err) {
+    toast.error(getErrorMessage(err, 'Failed to save name'));
   } finally {
-    activeActionAddr.value = null;
+    savingName.value = false;
   }
 };
 
-const handleLevelChange = async (d: DaliDevice, newLevel: number) => {
-  d.level = newLevel;
-  activeActionAddr.value = d.long_address;
+const togglePower = async (d: DaliDevice) => {
+  const addr = d.long_address;
+  const current = getLevel(d);
+  const nextState = current > 0 ? 'OFF' : 'ON';
+
+  busyAddr[addr] = true;
   try {
-    await api.controlDevice(d.long_address, newLevel);
-  } catch (e) {
-    console.error('Level control failed', e);
+    const res = await api.controlDevice(addr, undefined, nextState);
+    d.level = res.data.level;
+    delete draftLevels[addr];
+    lastSentLevels[addr] = res.data.level;
+  } catch (err) {
+    toast.error(getErrorMessage(err, 'Command failed'));
   } finally {
-    activeActionAddr.value = null;
+    busyAddr[addr] = false;
   }
 };
 
-onMounted(loadData);
+const sendLevel = async (d: DaliDevice, level: number) => {
+  const addr = d.long_address;
+  lastSentLevels[addr] = level;
+  try {
+    const res = await api.controlDevice(addr, level);
+    d.level = res.data.level;
+    if (draftLevels[addr] === level) {
+      delete draftLevels[addr];
+    }
+  } catch (err) {
+    delete draftLevels[addr];
+    delete lastSentLevels[addr];
+    toast.error(getErrorMessage(err, 'Failed to set brightness'));
+  }
+};
+
+const onSliderInput = (d: DaliDevice, event: Event) => {
+  const val = Number((event.target as HTMLInputElement).value);
+  const addr = d.long_address;
+  draftLevels[addr] = val;
+
+  const existing = sliderTimers.get(addr);
+  if (existing) clearTimeout(existing);
+  sliderTimers.set(
+      addr,
+      setTimeout(() => {
+        sliderTimers.delete(addr);
+        void sendLevel(d, val);
+      }, 180),
+  );
+};
+
+const onSliderChange = (d: DaliDevice, event: Event) => {
+  const val = Number((event.target as HTMLInputElement).value);
+  const addr = d.long_address;
+  const existing = sliderTimers.get(addr);
+  if (existing) {
+    clearTimeout(existing);
+    sliderTimers.delete(addr);
+  }
+  if (lastSentLevels[addr] === val && !existing) {
+    delete draftLevels[addr];
+    return;
+  }
+  draftLevels[addr] = val;
+  void sendLevel(d, val);
+};
+
+const blinkDevice = async (d: DaliDevice) => {
+  const addr = d.long_address;
+  if (blinkingAddr.value) return;
+
+  const prevLevel = getLevel(d);
+  const pulseLevel = prevLevel > 127 ? 0 : 254;
+  blinkingAddr.value = addr;
+
+  try {
+    await api.controlDevice(addr, pulseLevel);
+    await new Promise<void>((resolve) => setTimeout(resolve, 550));
+    if (prevLevel === 0) {
+      await api.controlDevice(addr, undefined, 'OFF');
+    } else {
+      await api.controlDevice(addr, prevLevel);
+    }
+  } catch (err) {
+    if (isMounted) {
+      toast.error(getErrorMessage(err, 'Blink failed'));
+    }
+  } finally {
+    if (isMounted) {
+      blinkingAddr.value = null;
+    }
+  }
+};
+
+const toggleExpand = (addr: string) => {
+  expanded[addr] = !expanded[addr];
+};
+
+const onDocClick = (e: MouseEvent) => {
+  if (menuOpen.value && menuRef.value && !menuRef.value.contains(e.target as Node)) {
+    menuOpen.value = false;
+  }
+};
+
+const onDocKeydown = (e: KeyboardEvent) => {
+  if (e.key === 'Escape' && menuOpen.value) {
+    menuOpen.value = false;
+  }
+};
+
+onMounted(() => {
+  void loadData();
+  unsubBus = busOp.onBusOperationComplete(() => void loadData(true));
+  document.addEventListener('click', onDocClick);
+  document.addEventListener('keydown', onDocKeydown);
+});
+
+onUnmounted(() => {
+  isMounted = false;
+  if (unsubBus) unsubBus();
+  for (const t of sliderTimers.values()) clearTimeout(t);
+  sliderTimers.clear();
+  document.removeEventListener('click', onDocClick);
+  document.removeEventListener('keydown', onDocKeydown);
+});
 </script>
 
 <template>
-  <article :aria-busy="loading">
-    <div class="header-with-button">
-      <h3>DALI Devices</h3>
-      <button @click="loadData" :disabled="loading" class="outline secondary icon-btn" title="Refresh">
-        ⟳
+  <section class="page">
+    <div class="page-head">
+      <h1>Devices</h1>
+      <div class="row">
+        <button
+            type="button"
+            class="btn btn-sm btn-icon"
+            title="Refresh"
+            :disabled="loading"
+            @click="loadData()"
+        >
+          <AppIcon name="refresh" :size="14" :class="{ spin: loading }" />
+        </button>
+
+        <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            :disabled="busOp.busy.value"
+            @click="handleScan"
+        >
+          Scan
+        </button>
+
+        <div ref="menuRef" class="dropdown">
+          <button
+              type="button"
+              class="btn btn-sm"
+              :disabled="busOp.busy.value"
+              :aria-expanded="menuOpen"
+              @click="menuOpen = !menuOpen"
+          >
+            <span>Commission</span>
+            <AppIcon name="chevron-down" :size="13" />
+          </button>
+          <div v-if="menuOpen" class="dropdown-menu" role="menu">
+            <button type="button" class="dropdown-item" role="menuitem" @click="handleCommissionGears">
+              Luminaires (Gear)
+            </button>
+            <button type="button" class="dropdown-item" role="menuitem" @click="handleCommissionInputs">
+              Input Devices (24-bit)
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div v-if="busOp.busy.value" class="banner banner-accent">
+      <div class="row">
+        <span class="dot dot-accent dot-pulse" />
+        <span>{{ busOp.label.value }}</span>
+      </div>
+    </div>
+
+    <div class="toolbar">
+      <div class="search-wrap">
+        <AppIcon name="search" :size="14" class="search-icon" />
+        <input
+            v-model="search"
+            type="text"
+            class="input input-sm search-input"
+            placeholder="Filter by name or address…"
+        />
+        <button
+            v-if="search"
+            type="button"
+            class="search-clear"
+            aria-label="Clear filter"
+            @click="search = ''"
+        >
+          <AppIcon name="x" :size="13" />
+        </button>
+      </div>
+
+      <div class="segmented" role="tablist">
+        <button
+            type="button"
+            class="segmented-btn"
+            :class="{ active: filter === 'all' }"
+            @click="filter = 'all'"
+        >
+          All <span class="count">{{ devices.length }}</span>
+        </button>
+        <button
+            type="button"
+            class="segmented-btn"
+            :class="{ active: filter === 'gear' }"
+            @click="filter = 'gear'"
+        >
+          Lights <span class="count">{{ gears.length }}</span>
+        </button>
+        <button
+            type="button"
+            class="segmented-btn"
+            :class="{ active: filter === 'input' }"
+            @click="filter = 'input'"
+        >
+          Inputs <span class="count">{{ inputs.length }}</span>
+        </button>
+        <button
+            v-if="issuesCount > 0 || filter === 'issues'"
+            type="button"
+            class="segmented-btn"
+            :class="{ active: filter === 'issues' }"
+            @click="filter = 'issues'"
+        >
+          Issues <span class="count count-warn">{{ issuesCount }}</span>
+        </button>
+      </div>
+    </div>
+
+    <div v-if="loading && devices.length === 0" class="panel empty">
+      <AppIcon name="refresh" :size="18" class="spin" />
+    </div>
+
+    <div v-else-if="devices.length === 0" class="panel empty">
+      <p>No devices on the bus.</p>
+      <button
+          type="button"
+          class="btn btn-primary btn-sm"
+          style="margin-top: 10px;"
+          :disabled="busOp.busy.value"
+          @click="handleScan"
+      >
+        Scan bus
       </button>
     </div>
 
-    <div class="tabs">
-      <button class="tab-button" :class="{ active: currentTab === 'gear' }" @click="currentTab = 'gear'">
-        Luminaires ({{ gears.length }})
-      </button>
-      <button class="tab-button" :class="{ active: currentTab === 'input' }" @click="currentTab = 'input'">
-        Input Devices ({{ inputs.length }})
-      </button>
+    <div v-else-if="filteredDevices.length === 0" class="panel empty">
+      No matching devices.
     </div>
 
-    <div v-if="currentTab === 'gear'" class="table-container">
-      <table class="striped" v-if="gears.length > 0">
-        <thead>
-        <tr>
-          <th style="width: 15%;">Address</th>
-          <th style="width: 25%;">Type / GTIN</th>
-          <th style="width: 15%;">Status</th>
-          <th style="width: 30%;">Live Control</th>
-          <th style="width: 15%;">Parameters</th>
-        </tr>
-        </thead>
-        <tbody>
-        <tr v-for="d in gears" :key="d.long_address">
-          <td>
-            <strong>A{{ d.short_address }}</strong><br />
-            <small class="addr-sub">{{ d.long_address }}</small>
-          </td>
-          <td>
-            <span>{{ getDeviceTypeStr(d) }}</span><br />
-            <small v-if="d.gtin" class="gtin-text">GTIN: {{ d.gtin }}</small>
-          </td>
-          <td>
-              <span :class="{
-                'badge-on': d.available && (d.level || 0) > 0 && !d.lamp_failure,
-                'badge-off': d.available && (d.level || 0) === 0 && !d.lamp_failure,
-                'badge-fail': !d.available || d.lamp_failure
-              }">
-                {{ !d.available ? 'Offline' : d.lamp_failure ? 'FAULT' : (d.level || 0) > 0 ? 'ON' : 'OFF' }}
-              </span>
-          </td>
-          <td>
-            <div class="control-box">
-              <button class="outline" :class="{ secondary: (d.level || 0) === 0 }"
-                      :disabled="!d.available || activeActionAddr === d.long_address"
-                      @click="handlePowerToggle(d, (d.level || 0) === 0)">
-                {{ (d.level || 0) > 0 ? 'OFF' : 'ON' }}
-              </button>
-              <input type="range" min="0" max="254" step="1"
-                     :value="d.level || 0"
-                     :disabled="!d.available || activeActionAddr === d.long_address"
-                     @change="handleLevelChange(d, Number(($event.target as HTMLInputElement).value))" />
-              <span class="level-indicator">{{ d.level || 0 }}</span>
+    <template v-else>
+      <div v-if="visibleGears.length > 0" class="panel">
+        <div class="panel-header">
+          <h3>Luminaires</h3>
+          <span class="hint mono">{{ visibleGears.length }}</span>
+        </div>
+
+        <div
+            v-for="d in visibleGears"
+            :key="d.long_address"
+            class="list-row device-row"
+        >
+          <div class="device-main">
+            <div class="device-ident">
+              <span
+                  class="dot"
+                  :class="
+                  !d.available || d.lamp_failure
+                    ? 'dot-danger'
+                    : getLevel(d) > 0
+                      ? 'dot-ok'
+                      : ''
+                "
+              />
+
+              <div class="ident-text">
+                <form
+                    v-if="editingAddr === d.long_address"
+                    class="rename-form"
+                    @submit.prevent="saveEdit(d.long_address)"
+                >
+                  <input
+                      :ref="setEditInput"
+                      v-model="editingName"
+                      type="text"
+                      class="input input-sm rename-input"
+                      placeholder="Device name"
+                      :disabled="savingName"
+                      @keydown.escape.prevent="cancelEdit"
+                  />
+                  <button type="submit" class="btn btn-primary btn-sm btn-icon" :disabled="savingName" title="Save">
+                    <AppIcon name="check" :size="13" />
+                  </button>
+                  <button type="button" class="btn btn-ghost btn-sm btn-icon" :disabled="savingName" title="Cancel" @click="cancelEdit">
+                    <AppIcon name="x" :size="13" />
+                  </button>
+                </form>
+
+                <div v-else class="name-line">
+                  <span class="device-name" @dblclick="startEdit(d)">{{ displayName(d) }}</span>
+                  <button
+                      type="button"
+                      class="edit-btn"
+                      title="Rename"
+                      @click="startEdit(d)"
+                  >
+                    <AppIcon name="edit" :size="12" />
+                  </button>
+                  <span v-if="!d.available" class="badge badge-danger">Offline</span>
+                  <span v-else-if="d.lamp_failure" class="badge badge-danger">Fault</span>
+                </div>
+
+                <div class="device-sub mono">
+                  <span>A{{ d.short_address }}</span>
+                  <span class="sep">·</span>
+                  <span>{{ d.long_address }}</span>
+                  <span class="sep">·</span>
+                  <span>{{ deviceTypeTag(d) }}</span>
+                </div>
+              </div>
             </div>
-          </td>
-          <td>
-            <small v-if="d.min !== undefined">
-              Min: {{ d.min }} / Max: {{ d.max }}<br />
-              Fail: {{ d.fail_level }}
-            </small>
-            <small v-else class="muted">Syncing...</small>
-          </td>
-        </tr>
-        </tbody>
-      </table>
-      <div v-else class="empty-msg">No luminaires detected on the bus.</div>
-    </div>
 
-    <div v-if="currentTab === 'input'" class="table-container">
-      <table class="striped" v-if="inputs.length > 0">
-        <thead>
-        <tr>
-          <th>Address</th>
-          <th>Identifier / GTIN</th>
-          <th>Status</th>
-        </tr>
-        </thead>
-        <tbody>
-        <tr v-for="d in inputs" :key="d.long_address">
-          <td><strong>Input A{{ d.short_address }}</strong></td>
-          <td>
-            <small class="addr-sub">{{ d.long_address }}</small><br />
-            <small v-if="d.gtin" class="gtin-text">GTIN: {{ d.gtin }}</small>
-          </td>
-          <td>
-              <span :class="{ 'badge-input-ready': d.available, 'badge-fail': !d.available }">
-                {{ d.available ? 'Online (Ready)' : 'Offline' }}
-              </span>
-          </td>
-        </tr>
-        </tbody>
-      </table>
-      <div v-else class="empty-msg">No control devices detected on the bus.</div>
-    </div>
-  </article>
+            <div class="device-controls">
+              <button
+                  type="button"
+                  class="btn btn-ghost btn-sm btn-icon"
+                  title="Blink"
+                  :disabled="!d.available || Boolean(blinkingAddr)"
+                  @click="blinkDevice(d)"
+              >
+                <AppIcon name="zap" :size="14" :class="{ 'accent-icon': blinkingAddr === d.long_address }" />
+              </button>
+
+              <button
+                  type="button"
+                  class="btn btn-sm power-btn"
+                  :class="getLevel(d) > 0 && d.available ? 'btn-primary' : ''"
+                  :disabled="!d.available || busyAddr[d.long_address] || blinkingAddr === d.long_address"
+                  @click="togglePower(d)"
+              >
+                <AppIcon name="power" :size="13" />
+                <span>{{ getLevel(d) > 0 ? 'ON' : 'OFF' }}</span>
+              </button>
+
+              <div class="slider-wrap">
+                <input
+                    type="range"
+                    class="slider"
+                    min="0"
+                    max="254"
+                    step="1"
+                    :value="getLevel(d)"
+                    :disabled="!d.available || blinkingAddr === d.long_address"
+                    :aria-label="`Brightness for ${displayName(d)}`"
+                    @input="onSliderInput(d, $event)"
+                    @change="onSliderChange(d, $event)"
+                />
+                <span class="level-val mono">{{ getLevel(d) }}</span>
+              </div>
+
+              <button
+                  type="button"
+                  class="btn btn-ghost btn-sm btn-icon"
+                  :aria-expanded="Boolean(expanded[d.long_address])"
+                  title="Parameters"
+                  @click="toggleExpand(d.long_address)"
+              >
+                <AppIcon :name="expanded[d.long_address] ? 'chevron-down' : 'chevron-right'" :size="14" />
+              </button>
+            </div>
+          </div>
+
+          <div v-if="expanded[d.long_address]" class="device-details">
+            <div class="param-item">
+              <span class="param-k">Min / Max</span>
+              <span class="mono">{{ d.min ?? '—' }} / {{ d.max ?? '—' }}</span>
+            </div>
+            <div class="param-item">
+              <span class="param-k">Power-on</span>
+              <span class="mono">{{ d.on_level ?? '—' }}</span>
+            </div>
+            <div class="param-item">
+              <span class="param-k">System fail</span>
+              <span class="mono">{{ d.fail_level ?? '—' }}</span>
+            </div>
+            <div class="param-item">
+              <span class="param-k">GTIN</span>
+              <span class="mono">{{ d.gtin || '—' }}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="visibleInputs.length > 0" class="panel">
+        <div class="panel-header">
+          <h3>Input Devices</h3>
+          <span class="hint mono">{{ visibleInputs.length }}</span>
+        </div>
+
+        <div
+            v-for="d in visibleInputs"
+            :key="d.long_address"
+            class="list-row input-row"
+        >
+          <div class="device-ident">
+            <span class="dot" :class="d.available ? 'dot-ok' : 'dot-danger'" />
+            <div class="ident-text">
+              <form
+                  v-if="editingAddr === d.long_address"
+                  class="rename-form"
+                  @submit.prevent="saveEdit(d.long_address)"
+              >
+                <input
+                    :ref="setEditInput"
+                    v-model="editingName"
+                    type="text"
+                    class="input input-sm rename-input"
+                    placeholder="Sensor name"
+                    :disabled="savingName"
+                    @keydown.escape.prevent="cancelEdit"
+                />
+                <button type="submit" class="btn btn-primary btn-sm btn-icon" :disabled="savingName" title="Save">
+                  <AppIcon name="check" :size="13" />
+                </button>
+                <button type="button" class="btn btn-ghost btn-sm btn-icon" :disabled="savingName" title="Cancel" @click="cancelEdit">
+                  <AppIcon name="x" :size="13" />
+                </button>
+              </form>
+
+              <div v-else class="name-line">
+                <span class="device-name" @dblclick="startEdit(d)">{{ displayName(d) }}</span>
+                <button type="button" class="edit-btn" title="Rename" @click="startEdit(d)">
+                  <AppIcon name="edit" :size="12" />
+                </button>
+              </div>
+
+              <div class="device-sub mono">
+                <span>Input A{{ d.short_address }}</span>
+                <span class="sep">·</span>
+                <span>{{ d.long_address }}</span>
+                <template v-if="d.gtin">
+                  <span class="sep">·</span>
+                  <span>GTIN {{ d.gtin }}</span>
+                </template>
+              </div>
+            </div>
+          </div>
+
+          <span class="badge" :class="d.available ? 'badge-ok' : 'badge-danger'">
+            {{ d.available ? 'Online' : 'Offline' }}
+          </span>
+        </div>
+      </div>
+    </template>
+  </section>
 </template>
 
 <style scoped>
-.header-with-button {
+.dropdown {
+  position: relative;
+}
+
+.dropdown-menu {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  z-index: 25;
+  min-width: 184px;
+  padding: 4px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-md);
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 1rem;
+  flex-direction: column;
 }
-.icon-btn {
-  padding: 0.25rem 0.6rem;
-  font-size: 1.1rem;
-  width: auto;
-  margin: 0;
-}
-.tabs {
-  display: flex;
-  gap: 1rem;
-  margin-bottom: 1rem;
-  border-bottom: 1px solid var(--pico-muted-border-color);
-}
-.tab-button {
-  background: none;
-  border: none;
-  border-bottom: 3px solid transparent;
-  padding: 0.5rem 1rem;
+
+.dropdown-item {
+  width: 100%;
+  text-align: left;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: 500 0.8125rem/1.3 var(--font-sans);
   cursor: pointer;
-  color: var(--pico-muted-color);
-  font-weight: bold;
-  border-radius: 0;
 }
-.tab-button.active {
-  border-bottom-color: var(--pico-primary);
-  color: var(--pico-primary);
+
+.dropdown-item:hover {
+  background: var(--bg-subtle);
 }
-.table-container {
-  overflow-x: auto;
-}
-.addr-sub {
-  font-family: monospace;
-  color: var(--pico-muted-color);
-}
-.gtin-text {
-  font-family: monospace;
-  font-size: 0.75em;
-  color: var(--pico-primary);
-}
-.control-box {
+
+.toolbar {
   display: flex;
-  gap: 0.5rem;
   align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
-.control-box button {
-  width: auto;
-  padding: 0.25rem 0.6rem;
-  margin: 0;
-  font-size: 0.8rem;
+
+.search-wrap {
+  position: relative;
+  flex: 1 1 220px;
+  max-width: 320px;
 }
-.control-box input[type="range"] {
-  margin: 0;
-  flex: 1;
+
+.search-icon {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
 }
-.level-indicator {
-  font-family: monospace;
-  font-size: 0.85em;
-  min-width: 2.2rem;
+
+.search-input {
+  padding-left: 30px;
+  padding-right: 28px;
+}
+
+.search-clear {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  transform: translateY(-50%);
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.search-clear:hover {
+  color: var(--text);
+}
+
+.count {
+  font-size: 0.6875rem;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.count-warn {
+  color: var(--warn);
+}
+
+.device-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.device-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.device-ident {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ident-text {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.name-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.device-name {
+  font-weight: 500;
+  font-size: 0.9375rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.edit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0.45;
+  flex-shrink: 0;
+  transition: opacity var(--ease), background var(--ease), color var(--ease);
+}
+
+.device-row:hover .edit-btn,
+.input-row:hover .edit-btn,
+.edit-btn:focus-visible {
+  opacity: 1;
+}
+
+.edit-btn:hover {
+  background: var(--bg-subtle);
+  color: var(--text);
+}
+
+@media (hover: none) {
+  .edit-btn {
+    opacity: 0.85;
+  }
+}
+
+.rename-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 280px;
+}
+
+.rename-input {
+  height: 30px;
+  font-size: 0.875rem;
+}
+
+.device-sub {
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.sep {
+  opacity: 0.5;
+}
+
+.device-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.power-btn {
+  min-width: 68px;
+}
+
+.slider-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 185px;
+}
+
+.level-val {
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+  width: 3ch;
   text-align: right;
+  flex-shrink: 0;
 }
-.badge-on { color: var(--pico-color-green-500); font-weight: bold; }
-.badge-off { color: var(--pico-muted-color); }
-.badge-fail { color: var(--pico-color-red-500); font-weight: bold; }
-.badge-input-ready { color: var(--pico-color-azure-500); font-weight: bold; }
-.empty-msg { text-align: center; padding: 2rem; color: var(--pico-muted-color); }
-.muted { font-style: italic; }
+
+.accent-icon {
+  color: var(--warn);
+}
+
+.device-details {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px 16px;
+  padding: 12px 16px;
+  background: var(--bg-subtle);
+  border-radius: var(--radius);
+  font-size: 0.8125rem;
+}
+
+.param-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.param-k {
+  color: var(--text-muted);
+}
+
+.input-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+@media (max-width: 680px) {
+  .search-wrap {
+    max-width: none;
+    flex-basis: 100%;
+  }
+
+  .device-main {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .device-controls {
+    width: 100%;
+  }
+
+  .slider-wrap {
+    flex: 1 1 auto;
+    width: auto;
+  }
+
+  .device-details {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 </style>

@@ -39,6 +39,7 @@ struct ApiHandlers {
     static esp_err_t getConfig(httpd_req_t* req);
     static esp_err_t setConfig(httpd_req_t* req);
     static esp_err_t getInfo(httpd_req_t* req);
+    static esp_err_t rebootSystem(httpd_req_t* req);
 
     static esp_err_t getDaliDevices(httpd_req_t* req);
     static esp_err_t controlDaliDevice(httpd_req_t* req);
@@ -53,6 +54,7 @@ struct ApiHandlers {
     static esp_err_t getDaliGroups(httpd_req_t* req);
     static esp_err_t setDaliGroups(httpd_req_t* req);
     static esp_err_t refreshDaliGroups(httpd_req_t* req);
+    static esp_err_t controlDaliGroup(httpd_req_t* req);
 
     static esp_err_t getDaliScenes(httpd_req_t* req);
     static esp_err_t setDaliScenes(httpd_req_t* req);

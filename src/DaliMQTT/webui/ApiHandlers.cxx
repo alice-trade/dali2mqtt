@@ -15,6 +15,8 @@
 #include <ArduinoJson.h>
 #include <algorithm>
 #include <atomic>
+#include <charconv>
+#include <cstring>
 #include <esp_chip_info.h>
 #include <esp_log.h>
 #include <esp_timer.h>
@@ -60,16 +62,27 @@ void ApiHandlers::webGroupRefreshTaskRunner(void* arg) {
     vTaskDelete(nullptr);
 }
 
+static void sendJsonError(httpd_req_t* req, const char* httpStatus, const char* msg, const bool closeConn = false) {
+    char errBuf[160];
+    snprintf(errBuf, sizeof(errBuf), R"({"status":"error","message":"%s"})", msg ? msg : "Error");
+    httpd_resp_set_status(req, httpStatus);
+    httpd_resp_set_type(req, "application/json");
+    if (closeConn) {
+        httpd_resp_set_hdr(req, "Connection", "close");
+    }
+    httpd_resp_send(req, errBuf, HTTPD_RESP_USE_STRLEN);
+}
+
 static char* readRequestBodyToArena(httpd_req_t* req, ApiContext* ctx, const size_t maxLen,
                                     size_t* outReceived = nullptr) {
     if (req->content_len == 0 || req->content_len > maxLen) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Payload too large or empty");
+        sendJsonError(req, "400 Bad Request", "Payload too large or empty");
         return nullptr;
     }
 
     auto* buf = static_cast<char*>(ctx->arena.allocate(req->content_len + 1));
     if (!buf) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Arena allocation failed");
+        sendJsonError(req, "500 Internal Server Error", "Arena allocation failed");
         return nullptr;
     }
 
@@ -82,7 +95,7 @@ static char* readRequestBodyToArena(httpd_req_t* req, ApiContext* ctx, const siz
             }
             return nullptr;
         }
-        received += ret;
+        received += static_cast<size_t>(ret);
     }
     buf[received] = '\0';
 
@@ -92,10 +105,29 @@ static char* readRequestBodyToArena(httpd_req_t* req, ApiContext* ctx, const siz
     return buf;
 }
 
+static bool readStackBody(httpd_req_t* req, char* buf, const size_t bufSize) {
+    if (req->content_len == 0 || req->content_len >= bufSize) {
+        sendJsonError(req, "400 Bad Request", "Invalid payload size");
+        return false;
+    }
+
+    size_t received = 0;
+    while (received < req->content_len) {
+        const int ret = httpd_req_recv(req, buf + received, req->content_len - received);
+        if (ret <= 0) {
+            if (ret == HTTPD_SOCK_ERR_TIMEOUT) {
+                httpd_resp_send_408(req);
+            }
+            return false;
+        }
+        received += static_cast<size_t>(ret);
+    }
+    buf[received] = '\0';
+    return true;
+}
+
 static esp_err_t sendUnauthorized(httpd_req_t* req, const char* msg = "Auth required") {
-    httpd_resp_set_status(req, "401 Unauthorized");
-    httpd_resp_set_hdr(req, "WWW-Authenticate", "Basic realm=\"DALI Bridge\"");
-    httpd_resp_send(req, msg, HTTPD_RESP_USE_STRLEN);
+    sendJsonError(req, "401 Unauthorized", msg);
     return ESP_FAIL;
 }
 
@@ -176,7 +208,7 @@ esp_err_t ApiHandlers::setConfig(httpd_req_t* req) {
     memory::JsonArenaAllocator allocator(ctx->arena);
     JsonDocument doc(&allocator);
     if (deserializeJson(doc, buf, received) != DeserializationError::Ok) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON");
+        sendJsonError(req, "400 Bad Request", "Invalid JSON");
         return ESP_FAIL;
     }
 
@@ -184,11 +216,16 @@ esp_err_t ApiHandlers::setConfig(httpd_req_t* req) {
     auto result = ConfigJson::apply(doc, newCfg);
 
     if (!result.success) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, result.errorMessage);
+        sendJsonError(req, "400 Bad Request", result.errorMessage);
         return ESP_FAIL;
     }
 
-    ctx->config.save(newCfg);
+    const esp_err_t saveErr = ctx->config.save(newCfg);
+    if (saveErr != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to save configuration: %s", esp_err_to_name(saveErr));
+        sendJsonError(req, "500 Internal Server Error", "Failed to save configuration");
+        return ESP_FAIL;
+    }
     ctx->daliRegistry.setPollIntervalMs(newCfg.daliPollIntervalMs);
 
     httpd_resp_set_type(req, "application/json");
@@ -210,6 +247,30 @@ esp_err_t ApiHandlers::getInfo(httpd_req_t* req) {
 
     esp_chip_info_t chipInfo{};
     esp_chip_info(&chipInfo);
+
+    size_t gearsCount = 0;
+    size_t inputsCount = 0;
+    size_t faultCount = 0;
+    size_t offlineCount = 0;
+    const size_t devCount = ctx->daliRegistry.getDeviceCount();
+    for (size_t i = 0; i < devCount; ++i) {
+        const auto devOpt = ctx->daliRegistry.getDeviceAt(i);
+        if (!devOpt)
+            break;
+        const auto& dev = *devOpt;
+        const auto& id = getIdentity(dev);
+        if (!id.available) {
+            ++offlineCount;
+        }
+        if (const auto* gear = etl::get_if<ControlGear>(&dev)) {
+            ++gearsCount;
+            if (id.available && (gear->statusByte & 0x02) != 0) {
+                ++faultCount;
+            }
+        } else {
+            ++inputsCount;
+        }
+    }
 
     std::lock_guard<std::mutex> lock(ctx->arenaMutex);
     ctx->arena.reset();
@@ -238,6 +299,12 @@ esp_err_t ApiHandlers::getInfo(httpd_req_t* req) {
                          : (daliOp == DaliOperationStatus::Scanning)     ? "Scanning"
                          : (daliOp == DaliOperationStatus::Initializing) ? "Initializing"
                                                                          : "Busy";
+    doc["bus_health"] =
+        (ctx->daliRegistry.checkBusHealth() == BusHealth::ShortCircuit) ? "short_circuit" : "ok";
+    doc["gears_count"] = gearsCount;
+    doc["inputs_count"] = inputsCount;
+    doc["fault_count"] = faultCount;
+    doc["offline_count"] = offlineCount;
     doc["configured"] = ctx->config.isConfigured();
 
     const auto ota = ctx->ota.getSnapshot();
@@ -265,6 +332,26 @@ esp_err_t ApiHandlers::getInfo(httpd_req_t* req) {
     serializeJson(doc, buf, neededSize);
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
+    return ESP_OK;
+}
+
+esp_err_t ApiHandlers::rebootSystem(httpd_req_t* req) {
+    const auto* ctx = static_cast<ApiContext*>(req->user_ctx);
+    if (checkAuth(req, ctx) != ESP_OK)
+        return ESP_FAIL;
+
+    if (ctx->ota.isUpdating()) {
+        sendJsonError(req, "409 Conflict", "OTA update in progress");
+        return ESP_FAIL;
+    }
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Connection", "close");
+    httpd_resp_send(req, R"({"status":"ok","reboot":true,"message":"Rebooting device..."})", HTTPD_RESP_USE_STRLEN);
+
+    if (xTaskCreate(webRebootTaskRunner, "web_reboot", 2048, nullptr, 5, nullptr) != pdPASS) {
+        esp_restart();
+    }
     return ESP_OK;
 }
 
@@ -341,33 +428,58 @@ esp_err_t ApiHandlers::controlDaliDevice(httpd_req_t* req) {
         return ESP_FAIL;
 
     char body[128];
-    const int ret = httpd_req_recv(req, body, sizeof(body) - 1);
-    if (ret <= 0)
+    if (!readStackBody(req, body, sizeof(body)))
         return ESP_FAIL;
-    body[ret] = '\0';
 
     JsonDocument doc;
     if (deserializeJson(doc, body) != DeserializationError::Ok || !doc["address"].is<const char*>()) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid arguments");
+        sendJsonError(req, "400 Bad Request", "Invalid arguments");
         return ESP_FAIL;
     }
 
     auto laOpt = utils::stringToLongAddress(doc["address"].as<const char*>());
     if (!laOpt) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid address");
+        sendJsonError(req, "400 Bad Request", "Invalid address");
         return ESP_FAIL;
     }
 
-    esp_err_t err = ESP_OK;
+    esp_err_t err = ESP_ERR_INVALID_ARG;
+    uint8_t appliedLevel = 0;
     if (doc["level"].is<int>()) {
-        err = ctx->daliRegistry.setBrightness(*laOpt, static_cast<uint8_t>(std::clamp(doc["level"].as<int>(), 0, 254)));
+        appliedLevel = static_cast<uint8_t>(std::clamp(doc["level"].as<int>(), 0, 254));
+        err = ctx->daliRegistry.setBrightness(*laOpt, appliedLevel);
     } else if (doc["state"].is<const char*>()) {
-        const bool on = (strcmp(doc["state"].as<const char*>(), "ON") == 0);
-        err = ctx->daliRegistry.setPower(*laOpt, on);
+        const char* stateStr = doc["state"].as<const char*>();
+        if (strcmp(stateStr, "ON") == 0) {
+            err = ctx->daliRegistry.setPower(*laOpt, true);
+            if (err == ESP_OK) {
+                appliedLevel = ctx->daliRegistry.getLastLevel(*laOpt).value_or(254);
+            }
+        } else if (strcmp(stateStr, "OFF") == 0) {
+            err = ctx->daliRegistry.setPower(*laOpt, false);
+            appliedLevel = 0;
+        } else {
+            sendJsonError(req, "400 Bad Request", "Invalid state value");
+            return ESP_FAIL;
+        }
+    } else {
+        sendJsonError(req, "400 Bad Request", "Missing level or state");
+        return ESP_FAIL;
     }
 
+    if (err == ESP_ERR_NOT_FOUND) {
+        sendJsonError(req, "404 Not Found", "Device not found");
+        return ESP_FAIL;
+    }
+    if (err != ESP_OK) {
+        sendJsonError(req, "500 Internal Server Error", "DALI command failed");
+        return ESP_FAIL;
+    }
+
+    char respBuf[64];
+    snprintf(respBuf, sizeof(respBuf), R"({"status":"ok","level":%u})", static_cast<unsigned>(appliedLevel));
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_send(req, (err == ESP_OK) ? R"({"status":"ok"})" : R"({"status":"error"})", HTTPD_RESP_USE_STRLEN);
+    httpd_resp_send(req, respBuf, HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
 
@@ -377,19 +489,19 @@ esp_err_t ApiHandlers::scanDaliBus(httpd_req_t* req) {
         return ESP_FAIL;
 
     if (!ctx->daliRegistry.tryBeginOperation(DaliOperationStatus::Scanning)) {
-        httpd_resp_set_status(req, "409 Conflict");
-        httpd_resp_send(req, "Operation in progress", HTTPD_RESP_USE_STRLEN);
+        sendJsonError(req, "409 Conflict", "Operation in progress");
         return ESP_OK;
     }
 
     const BaseType_t ret = xTaskCreate(webScanTaskRunner, "web_scan", 4096, ctx, 4, nullptr);
     if (ret != pdPASS) {
         ctx->daliRegistry.endOperation();
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Task create failed");
+        sendJsonError(req, "500 Internal Server Error", "Task creation failed");
         return ESP_FAIL;
     }
 
     httpd_resp_set_status(req, "202 Accepted");
+    httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, R"({"status":"ok","message":"Scan initiated"})", HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
@@ -400,19 +512,19 @@ esp_err_t ApiHandlers::initializeDaliBus(httpd_req_t* req) {
         return ESP_FAIL;
 
     if (!ctx->daliRegistry.tryBeginOperation(DaliOperationStatus::Initializing)) {
-        httpd_resp_set_status(req, "409 Conflict");
-        httpd_resp_send(req, "Operation in progress", HTTPD_RESP_USE_STRLEN);
+        sendJsonError(req, "409 Conflict", "Operation in progress");
         return ESP_OK;
     }
 
     const BaseType_t ret = xTaskCreate(webInitTaskRunner, "web_init", 4096, ctx, 4, nullptr);
     if (ret != pdPASS) {
         ctx->daliRegistry.endOperation();
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Task creation failed");
+        sendJsonError(req, "500 Internal Server Error", "Task creation failed");
         return ESP_FAIL;
     }
 
     httpd_resp_set_status(req, "202 Accepted");
+    httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, R"({"status":"ok","message":"Commissioning initiated"})", HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
@@ -423,19 +535,19 @@ esp_err_t ApiHandlers::initializeDaliInputs(httpd_req_t* req) {
         return ESP_FAIL;
 
     if (!ctx->daliRegistry.tryBeginOperation(DaliOperationStatus::Initializing)) {
-        httpd_resp_set_status(req, "409 Conflict");
-        httpd_resp_send(req, "Operation in progress", HTTPD_RESP_USE_STRLEN);
+        sendJsonError(req, "409 Conflict", "Operation in progress");
         return ESP_OK;
     }
 
     const BaseType_t ret = xTaskCreate(webInputInitTaskRunner, "web_inp_init", 4096, ctx, 4, nullptr);
     if (ret != pdPASS) {
         ctx->daliRegistry.endOperation();
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Task creation failed");
+        sendJsonError(req, "500 Internal Server Error", "Task creation failed");
         return ESP_FAIL;
     }
 
     httpd_resp_set_status(req, "202 Accepted");
+    httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, R"({"status":"ok","message":"Input device commissioning initiated"})", HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
@@ -580,22 +692,26 @@ esp_err_t ApiHandlers::setDaliGroups(httpd_req_t* req) {
     if (checkAuth(req, ctx) != ESP_OK)
         return ESP_FAIL;
 
-    std::lock_guard<std::mutex> lock(ctx->arenaMutex);
-    ctx->arena.reset();
+    GroupAssignments requestedAssignments;
+    {
+        std::lock_guard<std::mutex> lock(ctx->arenaMutex);
+        ctx->arena.reset();
 
-    size_t received = 0;
-    auto* buf = readRequestBodyToArena(req, ctx, 2048, &received);
-    if (!buf) {
-        return ESP_FAIL;
-    }
+        size_t received = 0;
+        auto* buf = readRequestBodyToArena(req, ctx, 2048, &received);
+        if (!buf) {
+            return ESP_FAIL;
+        }
 
-    memory::JsonArenaAllocator allocator(ctx->arena);
-    JsonDocument doc(&allocator);
+        memory::JsonArenaAllocator allocator(ctx->arena);
+        JsonDocument doc(&allocator);
+        if (deserializeJson(doc, buf, received) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+            sendJsonError(req, "400 Bad Request", "Invalid JSON object");
+            return ESP_FAIL;
+        }
 
-    if (deserializeJson(doc, buf, received) == DeserializationError::Ok && doc.is<JsonObject>()) {
-        const auto currentAssignments = ctx->daliRegistry.getGroupAssignments();
         for (JsonPair kv : doc.as<JsonObject>()) {
-            auto laOpt = utils::stringToLongAddress(kv.key().c_str());
+            const auto laOpt = utils::stringToLongAddress(kv.key().c_str());
             if (!laOpt || !kv.value().is<JsonArray>())
                 continue;
 
@@ -604,20 +720,86 @@ esp_err_t ApiHandlers::setDaliGroups(httpd_req_t* req) {
                 if (g.is<uint8_t>() && g.as<uint8_t>() < 16)
                     newMask.set(g.as<uint8_t>());
             }
+            if (!requestedAssignments.full() || requestedAssignments.contains(*laOpt)) {
+                requestedAssignments[*laOpt] = newMask;
+            }
+        }
+    }
 
-            GroupMask curMask;
-            auto it = currentAssignments.find(*laOpt);
-            if (it != currentAssignments.end())
-                curMask = it->second;
+    const auto currentAssignments = ctx->daliRegistry.getGroupAssignments();
+    for (const auto& [longAddr, newMask] : requestedAssignments) {
+        GroupMask curMask;
+        if (const auto it = currentAssignments.find(longAddr); it != currentAssignments.end()) {
+            curMask = it->second;
+        }
 
-            for (uint8_t i = 0; i < 16; ++i) {
-                if (newMask.test(i) != curMask.test(i)) {
-                    ctx->daliRegistry.setDeviceGroupMembership(*laOpt, i, newMask.test(i));
+        for (uint8_t i = 0; i < 16; ++i) {
+            if (newMask.test(i) != curMask.test(i)) {
+                const esp_err_t err = ctx->daliRegistry.setDeviceGroupMembership(longAddr, i, newMask.test(i));
+                if (err != ESP_OK) {
+                    sendJsonError(req, (err == ESP_ERR_NOT_FOUND) ? "404 Not Found" : "500 Internal Server Error",
+                                  "Failed to update group membership");
+                    return ESP_FAIL;
                 }
             }
         }
     }
+    httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, R"({"status":"ok"})", HTTPD_RESP_USE_STRLEN);
+    return ESP_OK;
+}
+
+esp_err_t ApiHandlers::controlDaliGroup(httpd_req_t* req) {
+    const auto* ctx = static_cast<ApiContext*>(req->user_ctx);
+    if (checkAuth(req, ctx) != ESP_OK)
+        return ESP_FAIL;
+
+    char body[128];
+    if (!readStackBody(req, body, sizeof(body)))
+        return ESP_FAIL;
+
+    JsonDocument doc;
+    if (deserializeJson(doc, body) != DeserializationError::Ok || !doc["group_id"].is<int>()) {
+        sendJsonError(req, "400 Bad Request", "Invalid arguments");
+        return ESP_FAIL;
+    }
+
+    const int rawGroup = doc["group_id"].as<int>();
+    if (rawGroup < 0 || rawGroup >= 16) {
+        sendJsonError(req, "400 Bad Request", "Invalid group id");
+        return ESP_FAIL;
+    }
+    const uint8_t groupId = static_cast<uint8_t>(rawGroup);
+
+    esp_err_t err = ESP_ERR_INVALID_ARG;
+    if (doc["level"].is<int>()) {
+        const uint8_t lvl = static_cast<uint8_t>(std::clamp(doc["level"].as<int>(), 0, 254));
+        err = ctx->daliRegistry.setGroupBrightness(0, groupId, lvl);
+    } else if (doc["state"].is<const char*>()) {
+        const char* stateStr = doc["state"].as<const char*>();
+        if (strcmp(stateStr, "ON") == 0) {
+            err = ctx->daliRegistry.setGroupPower(0, groupId, true);
+        } else if (strcmp(stateStr, "OFF") == 0) {
+            err = ctx->daliRegistry.setGroupPower(0, groupId, false);
+        } else {
+            sendJsonError(req, "400 Bad Request", "Invalid state value");
+            return ESP_FAIL;
+        }
+    } else {
+        sendJsonError(req, "400 Bad Request", "Missing level or state");
+        return ESP_FAIL;
+    }
+
+    if (err != ESP_OK) {
+        sendJsonError(req, "500 Internal Server Error", "DALI group command failed");
+        return ESP_FAIL;
+    }
+
+    const uint8_t currentLevel = ctx->daliRegistry.getGroupState(0, groupId).currentLevel;
+    char respBuf[64];
+    snprintf(respBuf, sizeof(respBuf), R"({"status":"ok","level":%u})", static_cast<unsigned>(currentLevel));
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(req, respBuf, HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
 
@@ -627,17 +809,18 @@ esp_err_t ApiHandlers::refreshDaliGroups(httpd_req_t* req) {
         return ESP_FAIL;
 
     if (!ctx->daliRegistry.tryBeginOperation(DaliOperationStatus::RefreshingGroups)) {
-        httpd_resp_set_status(req, "409 Conflict");
-        httpd_resp_send(req, "Operation in progress", HTTPD_RESP_USE_STRLEN);
+        sendJsonError(req, "409 Conflict", "Operation in progress");
         return ESP_OK;
     }
 
     if (xTaskCreate(webGroupRefreshTaskRunner, "web_grp", 4096, ctx, 4, nullptr) != pdPASS) {
         ctx->daliRegistry.endOperation();
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Task creation failed");
+        sendJsonError(req, "500 Internal Server Error", "Task creation failed");
         return ESP_FAIL;
     }
 
+    httpd_resp_set_status(req, "202 Accepted");
+    httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, R"({"status":"ok"})", HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
@@ -652,7 +835,14 @@ esp_err_t ApiHandlers::getDaliScenes(httpd_req_t* req) {
     if (httpd_req_get_url_query_str(req, queryBuf, sizeof(queryBuf)) == ESP_OK) {
         char param[8];
         if (httpd_query_key_value(queryBuf, "id", param, sizeof(param)) == ESP_OK) {
-            sceneId = static_cast<uint8_t>(atoi(param));
+            uint8_t parsedId = 0;
+            const size_t paramLen = strlen(param);
+            const auto [ptr, ec] = std::from_chars(param, param + paramLen, parsedId);
+            if (ec != std::errc{} || ptr != param + paramLen || parsedId >= 16) {
+                sendJsonError(req, "400 Bad Request", "Invalid scene id");
+                return ESP_FAIL;
+            }
+            sceneId = parsedId;
         }
     }
 
@@ -692,35 +882,52 @@ esp_err_t ApiHandlers::setDaliScenes(httpd_req_t* req) {
     if (checkAuth(req, ctx) != ESP_OK)
         return ESP_FAIL;
 
-    std::lock_guard<std::mutex> lock(ctx->arenaMutex);
-    ctx->arena.reset();
+    uint8_t sceneId = 0;
+    SceneLevels levels{};
+    levels.fill(255);
+    {
+        std::lock_guard<std::mutex> lock(ctx->arenaMutex);
+        ctx->arena.reset();
 
-    size_t received = 0;
-    auto* buf = readRequestBodyToArena(req, ctx, 2048, &received);
-    if (!buf) {
-        return ESP_FAIL;
-    }
+        size_t received = 0;
+        auto* buf = readRequestBodyToArena(req, ctx, 2048, &received);
+        if (!buf) {
+            return ESP_FAIL;
+        }
 
-    memory::JsonArenaAllocator allocator(ctx->arena);
-    JsonDocument doc(&allocator);
+        memory::JsonArenaAllocator allocator(ctx->arena);
+        JsonDocument doc(&allocator);
+        if (deserializeJson(doc, buf, received) != DeserializationError::Ok || !doc["scene_id"].is<int>() ||
+            !doc["levels"].is<JsonObject>()) {
+            sendJsonError(req, "400 Bad Request", "Invalid scene payload");
+            return ESP_FAIL;
+        }
 
-    if (deserializeJson(doc, buf, received) == DeserializationError::Ok) {
-        if (doc["scene_id"].is<uint8_t>() && doc["levels"].is<JsonObject>()) {
-            const uint8_t sceneId = doc["scene_id"].as<uint8_t>();
-            SceneLevels levels{};
-            levels.fill(255);
+        const int rawSceneId = doc["scene_id"].as<int>();
+        if (rawSceneId < 0 || rawSceneId >= 16) {
+            sendJsonError(req, "400 Bad Request", "Invalid scene id");
+            return ESP_FAIL;
+        }
+        sceneId = static_cast<uint8_t>(rawSceneId);
 
-            for (JsonPair kv : doc["levels"].as<JsonObject>()) {
-                auto laOpt = utils::stringToLongAddress(kv.key().c_str());
-                if (laOpt) {
-                    auto intAddr = ctx->daliRegistry.getInternalAddress(*laOpt);
-                    if (intAddr)
-                        levels[intAddr->shortAddr()] = kv.value().as<uint8_t>();
-                }
+        for (JsonPair kv : doc["levels"].as<JsonObject>()) {
+            const auto laOpt = utils::stringToLongAddress(kv.key().c_str());
+            if (!laOpt || !kv.value().is<int>())
+                continue;
+            const auto intAddr = ctx->daliRegistry.getInternalAddress(*laOpt);
+            if (intAddr && intAddr->isAssigned()) {
+                const int rawLvl = kv.value().as<int>();
+                levels[intAddr->shortAddr()] =
+                    (rawLvl >= 255) ? 255 : static_cast<uint8_t>(std::clamp(rawLvl, 0, 254));
             }
-            ctx->daliRegistry.saveSceneLevels(0, sceneId, levels);
         }
     }
+
+    if (ctx->daliRegistry.saveSceneLevels(0, sceneId, levels) != ESP_OK) {
+        sendJsonError(req, "500 Internal Server Error", "Failed to save scene");
+        return ESP_FAIL;
+    }
+    httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, R"({"status":"ok"})", HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
 }
@@ -731,17 +938,8 @@ esp_err_t ApiHandlers::uploadOtaFirmware(httpd_req_t* req) {
         return ESP_FAIL;
     }
 
-    auto sendJsonError = [req](const char* httpStatus, const char* msg) {
-        char errBuf[160];
-        snprintf(errBuf, sizeof(errBuf), R"({"status":"error","message":"%s"})", msg);
-        httpd_resp_set_status(req, httpStatus);
-        httpd_resp_set_type(req, "application/json");
-        httpd_resp_set_hdr(req, "Connection", "close");
-        httpd_resp_send(req, errBuf, HTTPD_RESP_USE_STRLEN);
-    };
-
     if (req->content_len == 0) {
-        sendJsonError("400 Bad Request", "Empty firmware payload");
+        sendJsonError(req, "400 Bad Request", "Empty firmware payload", true);
         return ESP_FAIL;
     }
 
@@ -750,7 +948,7 @@ esp_err_t ApiHandlers::uploadOtaFirmware(httpd_req_t* req) {
     if (shaLen > 0) {
         if (shaLen >= sizeof(shaHdr) ||
             httpd_req_get_hdr_value_str(req, "X-Firmware-SHA256", shaHdr, sizeof(shaHdr)) != ESP_OK) {
-            sendJsonError("400 Bad Request", "Invalid X-Firmware-SHA256 header");
+            sendJsonError(req, "400 Bad Request", "Invalid X-Firmware-SHA256 header", true);
             return ESP_FAIL;
         }
     }
@@ -761,29 +959,29 @@ esp_err_t ApiHandlers::uploadOtaFirmware(httpd_req_t* req) {
     constexpr size_t CHUNK_SIZE = 4096;
     auto* chunkBuf = static_cast<uint8_t*>(ctx->arena.allocate(CHUNK_SIZE));
     if (!chunkBuf) {
-        sendJsonError("500 Internal Server Error", "Arena out of memory");
+        sendJsonError(req, "500 Internal Server Error", "Arena out of memory", true);
         return ESP_FAIL;
     }
 
     const esp_err_t beginErr = ctx->ota.beginSession(req->content_len, std::string_view(shaHdr, shaLen));
     if (beginErr == ESP_ERR_INVALID_STATE) {
-        sendJsonError("409 Conflict", "OTA update already in progress");
+        sendJsonError(req, "409 Conflict", "OTA update already in progress", true);
         return ESP_FAIL;
     }
     if (beginErr == ESP_ERR_INVALID_SIZE) {
-        sendJsonError("413 Payload Too Large", "Firmware exceeds OTA partition size");
+        sendJsonError(req, "413 Payload Too Large", "Firmware exceeds OTA partition size", true);
         return ESP_FAIL;
     }
     if (beginErr == ESP_ERR_INVALID_ARG) {
         const auto snap = ctx->ota.getSnapshot();
-        sendJsonError("400 Bad Request",
-                      snap.lastError.empty() ? "Invalid firmware request" : snap.lastError.c_str());
+        sendJsonError(req, "400 Bad Request",
+                      snap.lastError.empty() ? "Invalid firmware request" : snap.lastError.c_str(), true);
         return ESP_FAIL;
     }
     if (beginErr != ESP_OK) {
         const auto snap = ctx->ota.getSnapshot();
-        sendJsonError("500 Internal Server Error",
-                      snap.lastError.empty() ? "Failed to initialize OTA" : snap.lastError.c_str());
+        sendJsonError(req, "500 Internal Server Error",
+                      snap.lastError.empty() ? "Failed to initialize OTA" : snap.lastError.c_str(), true);
         return ESP_FAIL;
     }
 
@@ -813,7 +1011,8 @@ esp_err_t ApiHandlers::uploadOtaFirmware(httpd_req_t* req) {
         if (writeErr != ESP_OK) {
             sessionGuard.dismiss();
             const auto snap = ctx->ota.getSnapshot();
-            sendJsonError("400 Bad Request", snap.lastError.empty() ? "Firmware write failed" : snap.lastError.c_str());
+            sendJsonError(req, "400 Bad Request",
+                          snap.lastError.empty() ? "Firmware write failed" : snap.lastError.c_str(), true);
             return ESP_FAIL;
         }
         received += static_cast<size_t>(ret);
@@ -824,8 +1023,8 @@ esp_err_t ApiHandlers::uploadOtaFirmware(httpd_req_t* req) {
     const esp_err_t finishErr = ctx->ota.finishSession(/*rebootAfterSuccess=*/false);
     if (finishErr != ESP_OK) {
         const auto snap = ctx->ota.getSnapshot();
-        sendJsonError("400 Bad Request",
-                      snap.lastError.empty() ? "Firmware verification failed" : snap.lastError.c_str());
+        sendJsonError(req, "400 Bad Request",
+                      snap.lastError.empty() ? "Firmware verification failed" : snap.lastError.c_str(), true);
         return ESP_FAIL;
     }
 

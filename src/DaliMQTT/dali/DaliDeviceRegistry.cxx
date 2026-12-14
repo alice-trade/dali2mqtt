@@ -821,8 +821,10 @@ esp_err_t DaliDeviceRegistry::saveSceneLevels(const uint8_t, const uint8_t scene
         return ESP_ERR_INVALID_ARG;
 
     ScanCommissionGuard guard(m_scanCommissionActive, m_bus);
+    const uint8_t busId = m_bus.getBusId();
     for (uint8_t sa = 0; sa < 64; ++sa) {
         const uint8_t lvl = levels[sa];
+        bool sentCommand = false;
         if (lvl != 255) {
             DaliBusLock lock(m_bus);
             esp_err_t err = m_bus.setDtr0(lvl);
@@ -833,13 +835,17 @@ esp_err_t DaliDeviceRegistry::saveSceneLevels(const uint8_t, const uint8_t scene
             err = m_bus.sendGearCommand(DaliAddressType::Short, sa, storeOp, true);
             if (err != ESP_OK)
                 return err;
-        } else if (getLongAddress(DaliInternalAddr(m_bus.getBusId(), sa), false).has_value()) {
+            sentCommand = true;
+        } else if (getLongAddress(DaliInternalAddr(busId, sa), false).has_value()) {
             const auto removeOp = static_cast<OpCode>(0x50 + sceneId);
             const esp_err_t err = m_bus.sendGearCommand(DaliAddressType::Short, sa, removeOp, true);
             if (err != ESP_OK)
                 return err;
+            sentCommand = true;
         }
-        vTaskDelay(pdMS_TO_TICKS(CONFIG_DALI2MQTT_DALI_POLL_DELAY_MS));
+        if (sentCommand) {
+            vTaskDelay(pdMS_TO_TICKS(CONFIG_DALI2MQTT_DALI_POLL_DELAY_MS));
+        }
     }
     return ESP_OK;
 }
@@ -851,7 +857,11 @@ SceneLevels DaliDeviceRegistry::querySceneLevels(const uint8_t, const uint8_t sc
         return levels;
 
     ScanCommissionGuard guard(m_scanCommissionActive, m_bus);
+    const uint8_t busId = m_bus.getBusId();
     for (uint8_t sa = 0; sa < 64; ++sa) {
+        if (!getLongAddress(DaliInternalAddr(busId, sa), false).has_value()) {
+            continue;
+        }
         const auto queryOp = static_cast<OpCode>(0xB0 + sceneId);
         const auto res = m_bus.queryGear(DaliAddressType::Short, sa, queryOp);
         if (res.has_value()) {

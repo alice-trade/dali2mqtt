@@ -4,8 +4,10 @@
  */
 
 import { createApp } from 'vue'
-import './style.css'
-import '@picocss/pico/css/pico.min.css'
+import './styles/tokens.css'
+import './styles/base.css'
+import { initTheme } from './composables/useTheme'
 import App from './App.vue'
 
+initTheme()
 createApp(App).mount('#app')
