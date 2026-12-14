@@ -692,6 +692,11 @@ esp_err_t ApiHandlers::setDaliGroups(httpd_req_t* req) {
     if (checkAuth(req, ctx) != ESP_OK)
         return ESP_FAIL;
 
+    if (ctx->daliRegistry.getOperationStatus() != DaliOperationStatus::Idle) {
+        sendJsonError(req, "409 Conflict", "Bus operation in progress", true);
+        return ESP_FAIL;
+    }
+
     GroupAssignments requestedAssignments;
     {
         std::lock_guard<std::mutex> lock(ctx->arenaMutex);
@@ -830,6 +835,11 @@ esp_err_t ApiHandlers::getDaliScenes(httpd_req_t* req) {
     if (checkAuth(req, ctx) != ESP_OK)
         return ESP_FAIL;
 
+    if (ctx->daliRegistry.getOperationStatus() != DaliOperationStatus::Idle) {
+        sendJsonError(req, "409 Conflict", "Bus operation in progress");
+        return ESP_OK;
+    }
+
     char queryBuf[32];
     uint8_t sceneId = 0;
     if (httpd_req_get_url_query_str(req, queryBuf, sizeof(queryBuf)) == ESP_OK) {
@@ -881,6 +891,11 @@ esp_err_t ApiHandlers::setDaliScenes(httpd_req_t* req) {
     auto* ctx = static_cast<ApiContext*>(req->user_ctx);
     if (checkAuth(req, ctx) != ESP_OK)
         return ESP_FAIL;
+
+    if (ctx->daliRegistry.getOperationStatus() != DaliOperationStatus::Idle) {
+        sendJsonError(req, "409 Conflict", "Bus operation in progress", true);
+        return ESP_FAIL;
+    }
 
     uint8_t sceneId = 0;
     SceneLevels levels{};

@@ -10,7 +10,10 @@ import type { BusOperationState } from '../types';
 import { toast } from './useToast';
 
 const status = ref<BusOperationState>('idle');
-let pollTimer: ReturnType<typeof setInterval> | null = null;
+let pollTimer: ReturnType<typeof setTimeout> | null = null;
+let polling = false;
+let pollSession = 0;
+let errorStrikes = 0;
 let completionMessage: string | null = null;
 const listeners = new Set<() => void>();
 
@@ -22,8 +25,11 @@ const LABELS: Record<BusOperationState, string> = {
 };
 
 function stopPolling(): void {
+  polling = false;
+  pollSession++;
+  errorStrikes = 0;
   if (pollTimer) {
-    clearInterval(pollTimer);
+    clearTimeout(pollTimer);
     pollTimer = null;
   }
 }
@@ -34,11 +40,14 @@ function notifyCompleted(): void {
   }
 }
 
-function ensurePolling(): void {
-  if (pollTimer) return;
-  pollTimer = setInterval(async () => {
+function schedulePoll(session: number): void {
+  pollTimer = setTimeout(async () => {
+    pollTimer = null;
+    if (!polling || session !== pollSession) return;
     try {
-      const res = await api.getDaliStatus();
+      const res = await api.getDaliStatus(5000);
+      if (!polling || session !== pollSession) return;
+      errorStrikes = 0;
       const next = res.data.status;
       status.value = next;
       if (next === 'idle') {
@@ -47,13 +56,33 @@ function ensurePolling(): void {
         completionMessage = null;
         if (msg) toast.success(msg);
         notifyCompleted();
+        return;
       }
-    } catch {
-      stopPolling();
-      status.value = 'idle';
-      completionMessage = null;
+    } catch (err) {
+      if (!polling || session !== pollSession) return;
+      if (axios.isAxiosError(err) && err.response?.status === 401) {
+        resetBusOperation();
+        return;
+      }
+      errorStrikes++;
+      if (errorStrikes >= 3) {
+        stopPolling();
+        status.value = 'idle';
+        completionMessage = null;
+        return;
+      }
+    }
+    if (polling && session === pollSession) {
+      schedulePoll(session);
     }
   }, 1500);
+}
+
+function ensurePolling(): void {
+  if (polling) return;
+  polling = true;
+  errorStrikes = 0;
+  schedulePoll(pollSession);
 }
 
 export async function syncBusOperation(): Promise<BusOperationState> {
@@ -87,6 +116,7 @@ export async function runBusOperation(
 ): Promise<boolean> {
   try {
     await request();
+    stopPolling();
     status.value = kind;
     completionMessage = doneMessage;
     ensurePolling();

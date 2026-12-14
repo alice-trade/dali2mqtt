@@ -35,8 +35,8 @@ const loadedHttpUser = ref('');
 const certInput = ref<HTMLInputElement | null>(null);
 const errors = reactive<Record<string, string>>({});
 
-let reconnectTimer: ReturnType<typeof setInterval> | null = null;
-let reconnectDelay: ReturnType<typeof setTimeout> | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let isMounted = true;
 
 const config = ref<ConfigData>({
   wifi_ssid: '',
@@ -116,6 +116,20 @@ const validateStep2 = (): boolean => {
     ok = false;
   }
 
+  const bus0 = config.value.buses?.[0];
+  if (bus0?.enabled) {
+    if (!Number.isInteger(bus0.rx_pin) || bus0.rx_pin < -1 || bus0.rx_pin > 48) {
+      errors.rx_pin = 'GPIO -1..48';
+      advancedOpen.value = true;
+      ok = false;
+    }
+    if (!Number.isInteger(bus0.tx_pin) || bus0.tx_pin < -1 || bus0.tx_pin > 48) {
+      errors.tx_pin = 'GPIO -1..48';
+      advancedOpen.value = true;
+      ok = false;
+    }
+  }
+
   return ok;
 };
 
@@ -139,26 +153,32 @@ const handleCertSelect = (event: Event) => {
   input.value = '';
 };
 
-const pollUntilOnline = () => {
-  reconnectDelay = setTimeout(() => {
-    reconnectTimer = setInterval(async () => {
-      try {
-        const res = await api.getInfo();
-        if (res.data.configured) {
-          if (reconnectTimer) clearInterval(reconnectTimer);
-          reconnectTimer = null;
-          emit('completed');
-        }
-      } catch (err) {
-        if (axios.isAxiosError(err) && err.response?.status === 401) {
-          if (reconnectTimer) clearInterval(reconnectTimer);
-          reconnectTimer = null;
-          emit('logout');
-        }
-        // Still rebooting
+const scheduleOnlinePoll = (delayMs: number) => {
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    if (!isMounted) return;
+    try {
+      const res = await api.getInfo(4000);
+      if (!isMounted) return;
+      if (res.data.configured) {
+        emit('completed');
+        return;
       }
-    }, 2500);
-  }, 2500);
+    } catch (err) {
+      if (!isMounted) return;
+      if (axios.isAxiosError(err) && err.response?.status === 401) {
+        emit('logout');
+        return;
+      }
+      // Still rebooting
+    }
+    if (isMounted) scheduleOnlinePoll(2500);
+  }, delayMs);
+};
+
+const pollUntilOnline = () => {
+  scheduleOnlinePoll(2500);
 };
 
 const handleSave = async () => {
@@ -213,8 +233,8 @@ const handleSave = async () => {
 onMounted(loadDefaults);
 
 onUnmounted(() => {
-  if (reconnectTimer) clearInterval(reconnectTimer);
-  if (reconnectDelay) clearTimeout(reconnectDelay);
+  isMounted = false;
+  if (reconnectTimer) clearTimeout(reconnectTimer);
 });
 </script>
 
@@ -292,7 +312,7 @@ onUnmounted(() => {
           <AppIcon name="refresh" :size="18" class="spin" />
         </div>
 
-        <form v-else class="setup-form" @submit.prevent="step === 1 ? goNext() : handleSave()">
+        <form v-else class="setup-form" novalidate @submit.prevent="step === 1 ? goNext() : handleSave()">
           <template v-if="step === 1 && !isEthernet">
             <div class="field">
               <label class="label" for="setup-ssid">Wi-Fi SSID <span class="req">*</span></label>
@@ -444,11 +464,13 @@ onUnmounted(() => {
                 <div v-if="config.buses && config.buses[0]" class="field-grid">
                   <div class="field">
                     <label class="label" for="setup-rx">DALI RX GPIO</label>
-                    <input id="setup-rx" v-model.number="config.buses[0].rx_pin" type="number" min="-1" max="48" class="input input-sm mono" />
+                    <input id="setup-rx" v-model.number="config.buses[0].rx_pin" type="number" min="-1" max="48" class="input input-sm mono" :class="{ invalid: errors.rx_pin }" />
+                    <span v-if="errors.rx_pin" class="error-text">{{ errors.rx_pin }}</span>
                   </div>
                   <div class="field">
                     <label class="label" for="setup-tx">DALI TX GPIO</label>
-                    <input id="setup-tx" v-model.number="config.buses[0].tx_pin" type="number" min="-1" max="48" class="input input-sm mono" />
+                    <input id="setup-tx" v-model.number="config.buses[0].tx_pin" type="number" min="-1" max="48" class="input input-sm mono" :class="{ invalid: errors.tx_pin }" />
+                    <span v-if="errors.tx_pin" class="error-text">{{ errors.tx_pin }}</span>
                   </div>
                 </div>
 

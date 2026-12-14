@@ -39,8 +39,8 @@ const certMarkedForRemoval = ref(false);
 const certInput = ref<HTMLInputElement | null>(null);
 const errors = reactive<Record<string, string>>({});
 
-let reconnectTimer: ReturnType<typeof setInterval> | null = null;
-let reconnectDelay: ReturnType<typeof setTimeout> | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let isMounted = true;
 
 const emptyConfig = (): ConfigData => ({
   wifi_ssid: '',
@@ -190,6 +190,19 @@ const validate = (): boolean => {
     activeTab.value = 'mqtt';
     return false;
   }
+  const bus0 = config.value.buses?.[0];
+  if (bus0?.enabled) {
+    if (!Number.isInteger(bus0.rx_pin) || bus0.rx_pin < -1 || bus0.rx_pin > 48) {
+      errors.rx_pin = 'GPIO -1..48';
+      activeTab.value = 'dali';
+      return false;
+    }
+    if (!Number.isInteger(bus0.tx_pin) || bus0.tx_pin < -1 || bus0.tx_pin > 48) {
+      errors.tx_pin = 'GPIO -1..48';
+      activeTab.value = 'dali';
+      return false;
+    }
+  }
   if (!Number.isFinite(pollSeconds.value) || pollSeconds.value < 0.5) {
     errors.poll = 'Min 0.5 s';
     activeTab.value = 'dali';
@@ -208,23 +221,27 @@ const validate = (): boolean => {
   return true;
 };
 
-const waitForReconnect = () => {
-  reconnectDelay = setTimeout(() => {
-    reconnectTimer = setInterval(async () => {
-      try {
-        await api.getInfo();
-        if (reconnectTimer) clearInterval(reconnectTimer);
-        reconnectTimer = null;
+const scheduleReconnectPoll = (delayMs: number) => {
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(async () => {
+    reconnectTimer = null;
+    if (!isMounted) return;
+    try {
+      await api.getInfo(4000);
+      if (isMounted) window.location.reload();
+    } catch (err) {
+      if (!isMounted) return;
+      if (axios.isAxiosError(err) && err.response?.status === 401) {
         window.location.reload();
-      } catch (err) {
-        if (axios.isAxiosError(err) && err.response?.status === 401) {
-          if (reconnectTimer) clearInterval(reconnectTimer);
-          reconnectTimer = null;
-          window.location.reload();
-        }
+        return;
       }
-    }, 2500);
-  }, 2000);
+      scheduleReconnectPoll(2500);
+    }
+  }, delayMs);
+};
+
+const waitForReconnect = () => {
+  scheduleReconnectPoll(2000);
 };
 
 const handleDiscard = () => {
@@ -315,8 +332,8 @@ const handleSave = async () => {
 onMounted(() => void loadConfig());
 
 onUnmounted(() => {
-  if (reconnectTimer) clearInterval(reconnectTimer);
-  if (reconnectDelay) clearTimeout(reconnectDelay);
+  isMounted = false;
+  if (reconnectTimer) clearTimeout(reconnectTimer);
   emit('dirty', false);
 });
 </script>
@@ -351,7 +368,7 @@ onUnmounted(() => {
       </nav>
 
       <div class="settings-body">
-        <form class="panel" @submit.prevent="handleSave">
+        <form class="panel" novalidate @submit.prevent="handleSave">
           <div v-show="activeTab === 'network'" class="panel-pad section-fields">
             <template v-if="!isEthernet">
               <div class="field">
@@ -487,11 +504,13 @@ onUnmounted(() => {
               <div v-if="config.buses[0].enabled" class="field-grid">
                 <div class="field">
                   <label class="label" for="cfg-rx">RX GPIO</label>
-                  <input id="cfg-rx" v-model.number="config.buses[0].rx_pin" type="number" min="-1" max="48" class="input mono" />
+                  <input id="cfg-rx" v-model.number="config.buses[0].rx_pin" type="number" min="-1" max="48" class="input mono" :class="{ invalid: errors.rx_pin }" />
+                  <span v-if="errors.rx_pin" class="error-text">{{ errors.rx_pin }}</span>
                 </div>
                 <div class="field">
                   <label class="label" for="cfg-tx">TX GPIO</label>
-                  <input id="cfg-tx" v-model.number="config.buses[0].tx_pin" type="number" min="-1" max="48" class="input mono" />
+                  <input id="cfg-tx" v-model.number="config.buses[0].tx_pin" type="number" min="-1" max="48" class="input mono" :class="{ invalid: errors.tx_pin }" />
+                  <span v-if="errors.tx_pin" class="error-text">{{ errors.tx_pin }}</span>
                 </div>
               </div>
             </template>
@@ -503,7 +522,7 @@ onUnmounted(() => {
                   v-model.number="pollSeconds"
                   type="number"
                   min="0.5"
-                  step="0.5"
+                  step="0.1"
                   class="input mono"
                   :class="{ invalid: errors.poll }"
               />

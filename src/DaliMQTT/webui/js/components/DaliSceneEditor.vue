@@ -6,6 +6,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { api, getErrorMessage } from '../api';
+import { useBusOperation } from '../composables/useBusOperation';
 import { confirmDialog } from '../composables/useConfirm';
 import { toast } from '../composables/useToast';
 import type { DaliDevice, DeviceNames } from '../types';
@@ -20,19 +21,24 @@ const emit = defineEmits<{
   dirty: [value: boolean];
 }>();
 
+const busOp = useBusOperation();
 const SCENE_IDS = Array.from({ length: 16 }, (_, i) => i);
 
 const selectedScene = ref(0);
 const levels = ref<Record<string, number>>({});
 const pristine = ref<Record<string, number>>({});
 const loading = ref(true);
+const loaded = ref(false);
+const loadError = ref('');
 const saving = ref(false);
 let loadSeq = 0;
+let unsubBus: (() => void) | null = null;
 
 const deviceLabel = (d: DaliDevice): string =>
     props.deviceNames[d.long_address]?.trim() || `Light A${d.short_address}`;
 
 const isDirty = computed(() =>
+    loaded.value &&
     props.gears.some((d) => (levels.value[d.long_address] ?? 255) !== (pristine.value[d.long_address] ?? 255)),
 );
 
@@ -41,6 +47,8 @@ watch(isDirty, (val) => emit('dirty', val), { immediate: true });
 const loadScene = async (sceneId: number) => {
   const seq = ++loadSeq;
   loading.value = true;
+  loaded.value = false;
+  loadError.value = '';
   try {
     const res = await api.getDaliScene(sceneId);
     if (seq !== loadSeq) return;
@@ -56,9 +64,14 @@ const loadScene = async (sceneId: number) => {
     }
     levels.value = map;
     pristine.value = { ...map };
+    loaded.value = true;
   } catch (err) {
     if (seq !== loadSeq) return;
-    toast.error(getErrorMessage(err, `Failed to load Scene ${sceneId}`));
+    levels.value = {};
+    pristine.value = {};
+    const msg = getErrorMessage(err, `Failed to load Scene ${sceneId}`);
+    loadError.value = msg;
+    toast.error(msg);
   } finally {
     if (seq === loadSeq) loading.value = false;
   }
@@ -76,7 +89,13 @@ const selectScene = async (nextId: number) => {
     if (!ok) return;
   }
   selectedScene.value = nextId;
-  void loadScene(nextId);
+  levels.value = {};
+  pristine.value = {};
+  loaded.value = false;
+  loadError.value = '';
+  if (!busOp.busy.value) {
+    void loadScene(nextId);
+  }
 };
 
 const setAll = (lvl: number) => {
@@ -96,6 +115,7 @@ const handleDiscard = () => {
 };
 
 const handleSave = async () => {
+  if (!loaded.value || loading.value || busOp.busy.value) return;
   saving.value = true;
   try {
     await api.saveDaliScene({
@@ -111,9 +131,30 @@ const handleSave = async () => {
   }
 };
 
-onMounted(() => void loadScene(selectedScene.value));
+watch(
+    () => busOp.busy.value,
+    (busy) => {
+      if (!busy && !loaded.value && !loading.value && !loadError.value) {
+        void loadScene(selectedScene.value);
+      }
+    },
+);
+
+onMounted(() => {
+  if (busOp.busy.value) {
+    loading.value = false;
+  } else {
+    void loadScene(selectedScene.value);
+  }
+  unsubBus = busOp.onBusOperationComplete(() => {
+    if (!isDirty.value && !saving.value) {
+      void loadScene(selectedScene.value);
+    }
+  });
+});
 onUnmounted(() => {
   loadSeq++;
+  if (unsubBus) unsubBus();
   emit('dirty', false);
 });
 </script>
@@ -127,7 +168,7 @@ onUnmounted(() => {
           type="button"
           class="scene-pill mono"
           :class="{ active: selectedScene === id }"
-          :disabled="saving"
+          :disabled="saving || busOp.busy.value"
           @click="selectScene(id)"
       >
         S{{ id }}
@@ -142,14 +183,32 @@ onUnmounted(() => {
         </div>
 
         <div class="row-wrap">
-          <button type="button" class="btn btn-sm" :disabled="loading || saving" @click="setAll(254)">100%</button>
-          <button type="button" class="btn btn-sm" :disabled="loading || saving" @click="setAll(127)">50%</button>
-          <button type="button" class="btn btn-sm" :disabled="loading || saving" @click="setAll(0)">OFF</button>
-          <button type="button" class="btn btn-ghost btn-sm" :disabled="loading || saving" @click="setAll(255)">Exclude all</button>
+          <button type="button" class="btn btn-sm" :disabled="!loaded || loading || saving || busOp.busy.value" @click="setAll(254)">100%</button>
+          <button type="button" class="btn btn-sm" :disabled="!loaded || loading || saving || busOp.busy.value" @click="setAll(127)">50%</button>
+          <button type="button" class="btn btn-sm" :disabled="!loaded || loading || saving || busOp.busy.value" @click="setAll(0)">OFF</button>
+          <button type="button" class="btn btn-ghost btn-sm" :disabled="!loaded || loading || saving || busOp.busy.value" @click="setAll(255)">Exclude all</button>
         </div>
       </div>
 
-      <div :class="{ 'list-dim': loading }">
+      <div v-if="busOp.busy.value" class="empty">
+        <div class="row" style="justify-content: center;">
+          <span class="dot dot-accent dot-pulse" />
+          <span>{{ busOp.label.value }}</span>
+        </div>
+      </div>
+
+      <div v-else-if="loadError" class="panel-pad">
+        <div class="banner banner-danger">
+          <span>{{ loadError }}</span>
+          <button type="button" class="btn btn-sm" @click="loadScene(selectedScene)">Retry</button>
+        </div>
+      </div>
+
+      <div v-else-if="!loaded" class="empty">
+        <AppIcon name="refresh" :size="18" class="spin" />
+      </div>
+
+      <div v-else :class="{ 'list-dim': loading }">
         <div v-for="d in props.gears" :key="d.long_address" class="list-row scene-row">
           <div class="scene-ident">
             <span class="scene-name">{{ deviceLabel(d) }}</span>
@@ -189,7 +248,7 @@ onUnmounted(() => {
         <button v-if="isDirty" type="button" class="btn btn-sm" :disabled="saving" @click="handleDiscard">
           Discard
         </button>
-        <button type="button" class="btn btn-primary btn-sm" :disabled="loading || saving || !isDirty" @click="handleSave">
+        <button type="button" class="btn btn-primary btn-sm" :disabled="!loaded || loading || saving || busOp.busy.value || !isDirty" @click="handleSave">
           <AppIcon v-if="saving" name="refresh" :size="13" class="spin" />
           <span>{{ saving ? 'Saving…' : `Save Scene ${selectedScene}` }}</span>
         </button>

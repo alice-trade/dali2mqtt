@@ -34,6 +34,7 @@ const saving = ref(false);
 
 const matrix = ref<GroupMatrix>({});
 const pristine = ref<GroupMatrix>({});
+let latestAssignments: GroupAssignments = {};
 
 const groupLevels = reactive<Record<number, number>>({});
 const lastSentGroupLevels: Record<number, number> = {};
@@ -110,7 +111,8 @@ const loadGroups = async (silent = false) => {
   if (!silent) loading.value = true;
   try {
     const res = await api.getDaliGroups();
-    const built = buildMatrix(props.gears, res.data || {});
+    latestAssignments = res.data || {};
+    const built = buildMatrix(props.gears, latestAssignments);
     matrix.value = built;
     pristine.value = cloneMatrix(built);
   } catch (err) {
@@ -125,8 +127,12 @@ watch(
     (list) => {
       for (const d of list) {
         if (!matrix.value[d.long_address]) {
-          matrix.value[d.long_address] = Array<boolean>(16).fill(false);
-          pristine.value[d.long_address] = Array<boolean>(16).fill(false);
+          const bits = Array<boolean>(16).fill(false);
+          for (const id of latestAssignments[d.long_address] || []) {
+            if (id >= 0 && id < 16) bits[id] = true;
+          }
+          matrix.value[d.long_address] = bits;
+          pristine.value[d.long_address] = [...bits];
         }
       }
     },
@@ -151,7 +157,7 @@ const handleDiscard = () => {
 };
 
 const handleSave = async () => {
-  if (!isDirty.value) return;
+  if (!isDirty.value || busOp.busy.value) return;
   saving.value = true;
 
   const diffPayload: GroupAssignments = {};
@@ -166,6 +172,7 @@ const handleSave = async () => {
 
   try {
     await api.saveDaliGroups(diffPayload);
+    Object.assign(latestAssignments, diffPayload);
     pristine.value = cloneMatrix(matrix.value);
     toast.success('Groups saved');
   } catch (err) {
@@ -177,8 +184,17 @@ const handleSave = async () => {
 
 const currentGroupLevel = computed(() => groupLevels[selectedGroup.value] ?? 0);
 
+const cancelGroupSliderTimer = () => {
+  if (groupSliderTimer) {
+    clearTimeout(groupSliderTimer);
+    groupSliderTimer = null;
+  }
+};
+
 const setGroupState = async (state: 'ON' | 'OFF') => {
   const gid = selectedGroup.value;
+  cancelGroupSliderTimer();
+  delete lastSentGroupLevels[gid];
   groupBusy.value = true;
   try {
     const res = await api.controlGroup(gid, undefined, state);
@@ -195,9 +211,13 @@ const sendGroupLevel = async (gid: number, level: number) => {
   lastSentGroupLevels[gid] = level;
   try {
     const res = await api.controlGroup(gid, level);
-    groupLevels[gid] = res.data.level;
+    if (lastSentGroupLevels[gid] === level && groupLevels[gid] === level) {
+      groupLevels[gid] = res.data.level;
+    }
   } catch (err) {
-    delete lastSentGroupLevels[gid];
+    if (lastSentGroupLevels[gid] === level) {
+      delete lastSentGroupLevels[gid];
+    }
     toast.error(getErrorMessage(err, 'Group command failed'));
   }
 };
@@ -235,7 +255,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (unsubBus) unsubBus();
-  if (groupSliderTimer) clearTimeout(groupSliderTimer);
+  cancelGroupSliderTimer();
   emit('dirty', false);
 });
 </script>
@@ -304,6 +324,7 @@ onUnmounted(() => {
                   max="254"
                   step="1"
                   :value="currentGroupLevel"
+                  :disabled="groupBusy"
                   :aria-label="`Group ${selectedGroup} brightness`"
                   @input="onGroupSliderInput"
                   @change="onGroupSliderChange"
@@ -370,7 +391,7 @@ onUnmounted(() => {
         <button type="button" class="btn btn-sm" :disabled="saving" @click="handleDiscard">
           Discard
         </button>
-        <button type="button" class="btn btn-primary btn-sm" :disabled="saving" @click="handleSave">
+        <button type="button" class="btn btn-primary btn-sm" :disabled="saving || busOp.busy.value" @click="handleSave">
           <AppIcon v-if="saving" name="refresh" :size="13" class="spin" />
           <span>{{ saving ? 'Saving…' : 'Save' }}</span>
         </button>

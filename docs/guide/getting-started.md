@@ -37,16 +37,15 @@ On first boot (when Wi-Fi credentials are not yet configured), the bridge starts
 *   **Password:** `bridge123` (or as configured in `CONFIG_DALI2MQTT_WIFI_AP_PASS`)
 *   **WebUI Address:** `http://192.168.4.1` or `http://dalimqtt.local`
 
-Log in with the default WebUI credentials:
+Sign in with the default WebUI credentials:
 *   **Username:** `admin`
 *   **Password:** `dalimqttbrg12321` (in `Release` builds) or `admin` (in `Debug` builds)
 
-Complete the initial setup across the settings tabs:
-1.  **WiFi**: Enter your 2.4 GHz Wi-Fi SSID and Password.
-2.  **MQTT**: Enter your Broker URI (e.g., `mqtt://192.168.1.10:1883` or `mqtts://broker:8883`), optional Username/Password, TLS CA certificate (if using custom TLS), and Base Topic (default: `dali_bridge`).
-3.  **DALI Bus**: Verify that Driver 1 is enabled and the RX/TX GPIO pins match your hardware transceiver.
-4.  **System**: Verify the mDNS domain (`dalimqtt`), Client ID, and update the WebUI password if desired.
-5.  Click **Save and Complete Setup**. The device will store the settings in NVS and reboot.
+Complete the initial setup wizard:
+1.  **Wi-Fi** *(skipped on Ethernet builds)*: Enter your 2.4 GHz Wi-Fi SSID and Password, then click **Continue**.
+2.  **MQTT**: Enter your Broker URI (e.g., `mqtt://192.168.1.10:1883` or `mqtts://broker:8883`), optional Username/Password, Base Topic (default: `dali_bridge`), and Home Assistant Discovery toggle.
+3.  **Advanced** *(optional)*: Expand to adjust Client ID, mDNS domain (`dalimqtt`), WebUI credentials, DALI RX/TX GPIO pins, or TLS CA certificate.
+4.  Click **Save & Connect**. The device will store the settings in NVS and reboot.
 
 ## Normal Operation
 

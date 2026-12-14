@@ -10,7 +10,7 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
 
 ### Get System Info
 *   **GET** `/api/info`
-*   **Description:** Returns hardware metrics, firmware version, network/MQTT status, current DALI bus operation state, and OTA update status.
+*   **Description:** Returns hardware metrics, firmware version, network/MQTT status, DALI bus health/counts, current bus operation state, and OTA update status.
 *   **Response (`200 OK`):**
     ```json
     {
@@ -25,6 +25,11 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
       "mqtt_status": "Connected",
       "net_status": "Connected",
       "dali_status": "Idle",
+      "bus_health": "ok",
+      "gears_count": 4,
+      "inputs_count": 1,
+      "fault_count": 0,
+      "offline_count": 0,
       "configured": true,
       "ota": {
         "installed_version": "0.16.0",
@@ -34,6 +39,19 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
         "percentage": 0,
         "status": "idle"
       }
+    }
+    ```
+    `bus_health` is `"ok"` or `"short_circuit"`.
+
+### Reboot System
+*   **POST** `/api/system/reboot`
+*   **Description:** Schedules a device restart (returns `409 Conflict` if an OTA update is in progress).
+*   **Response (`200 OK`):**
+    ```json
+    {
+      "status": "ok",
+      "reboot": true,
+      "message": "Rebooting device..."
     }
     ```
 
@@ -127,13 +145,20 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
 
 ### Control Device
 *   **POST** `/api/dali/device/control`
-*   **Description:** Directly sets the brightness level (`0`–`254`) or power state (`"ON"` / `"OFF"`) of a luminaire by its 24-bit Long Address.
+*   **Description:** Directly sets the brightness level (`0`–`254`) or power state (`"ON"` / `"OFF"`) of a luminaire by its 24-bit Long Address. Returns `404 Not Found` if the device is not in the registry.
 *   **Payload:**
     ```json
     {
       "address": "0A1B2C",
       "level": 180,
       "state": "ON"
+    }
+    ```
+*   **Response (`200 OK`):**
+    ```json
+    {
+      "status": "ok",
+      "level": 180
     }
     ```
 
@@ -171,13 +196,30 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
     *   Returns a JSON map of Long Address -> Array of Group IDs (`0`–`15`): `{"0A1B2C": [0, 1], "DDEEFF": [2]}`.
 *   **POST** `/api/dali/groups`
     *   **Payload:** `{"0A1B2C": [0, 1], "DDEEFF": [2]}`
-    *   Writes group membership changes directly to the DALI ballasts and updates the NVS cache.
+    *   Writes group membership changes directly to the DALI ballasts and updates the NVS cache. Returns `409 Conflict` if a bus operation is in progress.
 *   **POST** `/api/dali/groups/refresh`
-    *   Queries all short addresses on the DALI bus (`QueryGroups0_7` / `QueryGroups8_15`) in a background task to synchronize cached group memberships.
+    *   **Response:** `202 Accepted` (or `409 Conflict`). Queries all short addresses on the DALI bus (`QueryGroups0_7` / `QueryGroups8_15`) in a background task to synchronize cached group memberships.
+*   **POST** `/api/dali/group/control`
+    *   Sets brightness level (`0`–`254`) or power state (`"ON"` / `"OFF"`) for a DALI group (`0`–`15`).
+    *   **Payload:**
+        ```json
+        {
+          "group_id": 0,
+          "level": 180,
+          "state": "ON"
+        }
+        ```
+    *   **Response (`200 OK`):**
+        ```json
+        {
+          "status": "ok",
+          "level": 180
+        }
+        ```
 
 ### Scene Management
 *   **GET** `/api/dali/scenes?id=0`
-    *   Returns configured levels (`0`–`254`, or omitted/`255` if masked) for Scene `id` (`0`–`15`):
+    *   Returns configured levels (`0`–`254`, or omitted/`255` if masked) for Scene `id` (`0`–`15`). Returns `409 Conflict` if a bus operation is in progress:
         ```json
         {
           "scene_id": 0,
@@ -188,7 +230,7 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
         }
         ```
 *   **POST** `/api/dali/scenes`
-    *   Writes scene levels to DALI ballasts. Pass `255` to mask (exclude) a device from the scene:
+    *   Writes scene levels to DALI ballasts. Pass `255` to mask (exclude) a device from the scene. Returns `409 Conflict` if a bus operation is in progress:
         ```json
         {
           "scene_id": 0,

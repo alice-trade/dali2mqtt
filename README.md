@@ -109,31 +109,27 @@ On the first boot, the device does not have credentials to connect to your netwo
 
 1.  **Connect to Wi-Fi AP**: SSID `DALI-MQTT-Bridge`, password `bridge123` (configurable in `menuconfig`).
 2.  **Open Web UI**: Navigate to `http://192.168.4.1` or `http://dalimqtt.local`.
-3.  **Log in**:
+3.  **Sign in**:
     *   **Username**: `admin`
     *   **Password**: `dalimqttbrg12321` (Release builds) or `admin` (Debug builds / default Kconfig).
-4.  **Configure Settings**:
-    *   **WiFi**: Enter your 2.4 GHz network SSID and password.
-    *   **MQTT**: Set Broker URI (e.g., `mqtt://192.168.1.10:1883` or `mqtts://broker:8883`), credentials, optional TLS CA certificate, and Base Topic (default `dali_bridge`).
-    *   **DALI Bus**: Verify RX/TX GPIO pins and bus sync interval.
-    *   **System**: Set Client ID, mDNS domain, and Web UI credentials.
-5.  **Save**: Click **Save and Complete Setup**. The bridge will save the configuration to NVS and reboot into normal operation.
+4.  **Complete the Setup Wizard**:
+    *   **Wi-Fi** *(skipped on Ethernet)*: Enter your 2.4 GHz network SSID and password.
+    *   **MQTT**: Set Broker URI (e.g., `mqtt://192.168.1.10:1883` or `mqtts://broker:8883`), optional credentials, Base Topic (default `dali_bridge`), and Home Assistant Discovery.
+    *   **Advanced** *(optional)*: Configure Client ID, mDNS domain, Web UI credentials, DALI RX/TX GPIO pins, or TLS CA certificate.
+5.  **Save**: Click **Save & Connect**. The bridge will save the configuration to NVS and reboot into normal operation.
 
 ## DALI Bus Setup
 
-Once the device connects to your network, you can configure devices on the DALI bus:
+Once the device connects to your network, you can manage the bus from the Web UI:
 
-1.  **Bus Tab**:
-    *   **Scan Bus**: Scans all 64 short addresses for already addressed luminaires and 24-bit input devices without altering addresses.
-    *   **Commission Luminaires**: Runs the DALI random address binary search to assign free short addresses (0–63) to new unaddressed control gear.
-    *   **Commission Sensors**: Commissions DALI-2 input devices (buttons, PIR/occupancy, lux sensors).
-    *   **Custom Names**: Assign friendly names to discovered devices (automatically used in Home Assistant Discovery).
+1.  **Overview Tab**: View Network, MQTT, DALI bus health/device counts, faults, and system metrics.
 2.  **Devices Tab**:
-    *   View online/offline/fault status, GTIN, DT6/DT8 capabilities, and min/max/failure levels.
-    *   Test luminaires in real time using the ON/OFF button and brightness slider.
-3.  **Assignments Tab**:
-    *   **Group Assignments**: Toggle membership across DALI Groups `0`–`15` for each luminaire or refresh group memberships directly from the ballasts.
-    *   **Scene Editor**: Configure and save brightness levels (or `MASK` / `255` to exclude) for Scenes `0`–`15` directly into ballast memory.
+    *   **Scan**: Scans all 64 short addresses for already addressed luminaires and 24-bit input devices without altering addresses.
+    *   **Commission**: Assigns free short addresses (`0`–`63`) to unaddressed **Luminaires (Gear)** or **Input Devices (24-bit)**.
+    *   **Control & Naming**: Filter/search devices, rename inline (used in Home Assistant Discovery), blink to identify, toggle ON/OFF, dim (`0`–`254`), and inspect GTIN / min / max / failure levels.
+3.  **Groups & Scenes Tab**:
+    *   **Groups**: Edit memberships **By Group** (with live group ON/OFF and brightness test) or **By Device** (matrix `0`–`15`), and sync memberships from ballasts.
+    *   **Scenes**: Configure and save brightness levels (or `MASK` / `255` to exclude) for Scenes `0`–`15` directly into ballast memory.
 
 ## MQTT API
 

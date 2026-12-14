@@ -29,9 +29,10 @@ const progress = ref(0);
 const statusText = ref('');
 const statusError = ref(false);
 
-let otaPollTimer: ReturnType<typeof setInterval> | null = null;
-let reconnectTimer: ReturnType<typeof setInterval> | null = null;
+let otaPollTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reloadTimer: ReturnType<typeof setTimeout> | null = null;
+let pollGen = 0;
 
 watch(
     () => props.otaInfo,
@@ -51,12 +52,13 @@ const shaValid = computed(() => {
 });
 
 const clearTimers = () => {
+  pollGen++;
   if (otaPollTimer) {
-    clearInterval(otaPollTimer);
+    clearTimeout(otaPollTimer);
     otaPollTimer = null;
   }
   if (reconnectTimer) {
-    clearInterval(reconnectTimer);
+    clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
   if (reloadTimer) {
@@ -71,7 +73,9 @@ const computeSha256 = async (file: File) => {
   if (!window.crypto?.subtle) return;
   try {
     const buf = await file.arrayBuffer();
+    if (selectedFile.value !== file) return;
     const digest = await window.crypto.subtle.digest('SHA-256', buf);
+    if (selectedFile.value !== file) return;
     const bytes = new Uint8Array(digest);
     sha256.value = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
     shaAutoComputed.value = true;
@@ -84,6 +88,9 @@ const pickFile = (file: File | null) => {
   selectedFile.value = file;
   statusText.value = '';
   statusError.value = false;
+  if (!file && fileInput.value) {
+    fileInput.value.value = '';
+  }
   if (file) {
     void computeSha256(file);
   } else {
@@ -95,6 +102,7 @@ const pickFile = (file: File | null) => {
 const onFileChange = (e: Event) => {
   const input = e.target as HTMLInputElement;
   pickFile(input.files?.[0] ?? null);
+  input.value = '';
 };
 
 const onDrop = (e: DragEvent) => {
@@ -106,56 +114,82 @@ const onDrop = (e: DragEvent) => {
 
 const waitForReconnect = () => {
   clearTimers();
-  reconnectTimer = setInterval(async () => {
-    try {
-      await api.getInfo();
-      clearTimers();
-      if (uploading.value) {
-        statusText.value = 'Device is back online. Reloading…';
-      }
-      reloadTimer = setTimeout(() => window.location.reload(), 800);
-    } catch (err) {
-      if (axios.isAxiosError(err) && err.response?.status === 401) {
+  const gen = pollGen;
+  const poll = () => {
+    reconnectTimer = setTimeout(async () => {
+      reconnectTimer = null;
+      if (gen !== pollGen) return;
+      try {
+        await api.getInfo(4000);
+        if (gen !== pollGen) return;
         clearTimers();
-        window.location.reload();
+        if (uploading.value) {
+          statusText.value = 'Device is back online. Reloading…';
+        }
+        reloadTimer = setTimeout(() => window.location.reload(), 800);
+      } catch (err) {
+        if (gen !== pollGen) return;
+        if (axios.isAxiosError(err) && err.response?.status === 401) {
+          clearTimers();
+          window.location.reload();
+          return;
+        }
+        poll();
       }
-    }
-  }, 2500);
+    }, 2500);
+  };
+  poll();
 };
 
 const startRemoteOtaPolling = () => {
   clearTimers();
+  const gen = pollGen;
   uploading.value = true;
   statusError.value = false;
   let strikes = 0;
 
-  otaPollTimer = setInterval(async () => {
-    try {
-      const res = await api.getInfo();
-      ota.value = res.data.ota;
-      const st = ota.value?.status;
-      if (st === 'success') {
-        statusText.value = 'Update complete. Rebooting…';
-        progress.value = 100;
-        waitForReconnect();
-      } else if (st === 'failed') {
-        clearTimers();
-        uploading.value = false;
-        statusError.value = true;
-        statusText.value = ota.value?.last_error || 'OTA update failed';
-      } else if (ota.value?.is_updating || st === 'in_progress') {
-        progress.value = ota.value?.percentage ?? 0;
-        statusText.value = `Flashing firmware (${progress.value}%)…`;
-      } else {
-        clearTimers();
-        uploading.value = false;
+  const poll = () => {
+    otaPollTimer = setTimeout(async () => {
+      otaPollTimer = null;
+      if (gen !== pollGen) return;
+      try {
+        const res = await api.getInfo(5000);
+        if (gen !== pollGen) return;
+        strikes = 0;
+        ota.value = res.data.ota;
+        const st = ota.value?.status;
+        if (st === 'success') {
+          statusText.value = 'Update complete. Rebooting…';
+          progress.value = 100;
+          waitForReconnect();
+          return;
+        } else if (st === 'failed') {
+          clearTimers();
+          uploading.value = false;
+          statusError.value = true;
+          statusText.value = ota.value?.last_error || 'OTA update failed';
+          return;
+        } else if (ota.value?.is_updating || st === 'in_progress') {
+          progress.value = ota.value?.percentage ?? 0;
+          statusText.value = `Flashing firmware (${progress.value}%)…`;
+        } else {
+          clearTimers();
+          uploading.value = false;
+          return;
+        }
+      } catch {
+        if (gen !== pollGen) return;
+        strikes++;
+        statusText.value = `Waiting for device (${strikes})…`;
+        if (strikes >= 3) {
+          waitForReconnect();
+          return;
+        }
       }
-    } catch {
-      strikes++;
-      statusText.value = `Waiting for device (${strikes})…`;
-      if (strikes >= 3) waitForReconnect();
-    }
-  }, 2000);
+      if (gen === pollGen) poll();
+    }, 2000);
+  };
+  poll();
 };
 
 const handleUpload = async () => {

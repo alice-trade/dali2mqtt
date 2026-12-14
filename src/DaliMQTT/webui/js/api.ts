@@ -91,8 +91,8 @@ export const api = {
   saveConfig(configData: Partial<ConfigData>) {
     return apiClient.post<SaveConfigResponse>('/api/config', configData);
   },
-  getInfo() {
-    return apiClient.get<SystemInfo>('/api/info');
+  getInfo(timeoutMs?: number) {
+    return apiClient.get<SystemInfo>('/api/info', timeoutMs ? { timeout: timeoutMs } : undefined);
   },
   reboot() {
     return apiClient.post<SaveConfigResponse>('/api/system/reboot');
@@ -106,8 +106,8 @@ export const api = {
   daliScan() {
     return apiClient.post('/api/dali/scan');
   },
-  getDaliStatus() {
-    return apiClient.get<{ status: BusOperationState }>('/api/dali/status');
+  getDaliStatus(timeoutMs?: number) {
+    return apiClient.get<{ status: BusOperationState }>('/api/dali/status', timeoutMs ? { timeout: timeoutMs } : undefined);
   },
   daliInitialize() {
     return apiClient.post('/api/dali/initialize');

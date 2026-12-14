@@ -207,10 +207,20 @@ const saveEdit = async (addr: string) => {
   }
 };
 
+const cancelSliderTimer = (addr: string) => {
+  const existing = sliderTimers.get(addr);
+  if (existing) {
+    clearTimeout(existing);
+    sliderTimers.delete(addr);
+  }
+};
+
 const togglePower = async (d: DaliDevice) => {
   const addr = d.long_address;
+  cancelSliderTimer(addr);
   const current = getLevel(d);
   const nextState = current > 0 ? 'OFF' : 'ON';
+  delete lastSentLevels[addr];
 
   busyAddr[addr] = true;
   try {
@@ -219,6 +229,7 @@ const togglePower = async (d: DaliDevice) => {
     delete draftLevels[addr];
     lastSentLevels[addr] = res.data.level;
   } catch (err) {
+    delete draftLevels[addr];
     toast.error(getErrorMessage(err, 'Command failed'));
   } finally {
     busyAddr[addr] = false;
@@ -230,13 +241,19 @@ const sendLevel = async (d: DaliDevice, level: number) => {
   lastSentLevels[addr] = level;
   try {
     const res = await api.controlDevice(addr, level);
-    d.level = res.data.level;
+    if (lastSentLevels[addr] === level) {
+      d.level = res.data.level;
+    }
     if (draftLevels[addr] === level) {
       delete draftLevels[addr];
     }
   } catch (err) {
-    delete draftLevels[addr];
-    delete lastSentLevels[addr];
+    if (draftLevels[addr] === level) {
+      delete draftLevels[addr];
+    }
+    if (lastSentLevels[addr] === level) {
+      delete lastSentLevels[addr];
+    }
     toast.error(getErrorMessage(err, 'Failed to set brightness'));
   }
 };
@@ -277,6 +294,7 @@ const blinkDevice = async (d: DaliDevice) => {
   const addr = d.long_address;
   if (blinkingAddr.value) return;
 
+  cancelSliderTimer(addr);
   const prevLevel = getLevel(d);
   const pulseLevel = prevLevel > 127 ? 0 : 254;
   blinkingAddr.value = addr;
@@ -567,7 +585,7 @@ onUnmounted(() => {
                     max="254"
                     step="1"
                     :value="getLevel(d)"
-                    :disabled="!d.available || blinkingAddr === d.long_address"
+                    :disabled="!d.available || busyAddr[d.long_address] || blinkingAddr === d.long_address"
                     :aria-label="`Brightness for ${displayName(d)}`"
                     @input="onSliderInput(d, $event)"
                     @change="onSliderChange(d, $event)"
