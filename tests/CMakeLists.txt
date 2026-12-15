@@ -22,10 +22,6 @@ target_sources(${TEST_APP_NAME} PRIVATE
         wifi/WifiSystem.test.cxx
         webui/HttpStream.test.cxx
 )
-target_compile_definitions(${TEST_APP_NAME} PRIVATE
-        CONFIG_DALI2MQTT_NVS_NAMESPACE="tst_cfg"
-        CONFIG_DALI2MQTT_NVS_DALI_NAMESPACE="tst_reg"
-)
 target_link_libraries(${TEST_APP_NAME} PRIVATE
         DaliMQTT-Core
         idf::unity

@@ -29,7 +29,7 @@ static void test_mqtt_client_lifecycle() {
 
 static void test_mqtt_bridge_queue_bounds() {
     auto ctx = std::make_unique<Application>();
-    MqttBridge bridge(ctx->mqttClient, ctx->dali.Registry(), ctx->dali.Bus(), ctx->config, ctx->ota, ctx->network);
+    auto& bridge = ctx->mqttBridge;
 
     const char* topic = "dali_bridge/light/000001/set";
     const char* payload = R"({"state":"ON","brightness":200})";
@@ -54,7 +54,7 @@ static void test_ha_discovery_light_payload() {
     auto reg = std::make_unique<DaliDeviceRegistry>(*bus);
     MqttClient client;
 
-    HomeAssistantDiscovery disc(client, *reg);
+    auto disc = std::make_unique<HomeAssistantDiscovery>(client, *reg);
 
     ConfigStructure cfg = makeDefaultConfig();
     cfg.clientId = "TestGw";
@@ -66,9 +66,9 @@ static void test_ha_discovery_light_payload() {
     gear.internalAddress = DaliInternalAddr(0, 5);
     gear.color = ColorFeatures{.supportsRgb = true, .supportsTc = true};
 
-    disc.publishLight(gear, cfg);
-    disc.publishGroup(0, 3, cfg);
-    disc.publishSceneSelector(0, cfg);
+    disc->publishLight(gear, cfg);
+    disc->publishGroup(0, 3, cfg);
+    disc->publishSceneSelector(0, cfg);
 }
 
 void run_mqtt_and_bridge_tests() {
