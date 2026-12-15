@@ -10,6 +10,7 @@ import { useBusOperation } from '../composables/useBusOperation';
 import { confirmDialog } from '../composables/useConfirm';
 import { toast } from '../composables/useToast';
 import type { DaliDevice, DeviceNames } from '../types';
+import { utf8Bytes } from '../validation';
 import AppIcon from './ui/AppIcon.vue';
 
 type DeviceFilter = 'all' | 'gear' | 'input' | 'issues';
@@ -25,6 +26,7 @@ const busOp = useBusOperation();
 const devices = ref<DaliDevice[]>([]);
 const deviceNames = ref<DeviceNames>({});
 const loading = ref(true);
+const loadError = ref('');
 const search = ref('');
 const filter = ref<DeviceFilter>(props.initialFilter);
 
@@ -77,6 +79,11 @@ const deviceTypeTag = (d: DaliDevice): string => {
   return d.dt !== null && d.dt !== undefined ? `DT${d.dt}` : 'Gear';
 };
 
+const formatDaliLevel = (val?: number): string => {
+  if (val === undefined || val === null) return '—';
+  return val >= 255 ? 'MASK' : String(val);
+};
+
 const filteredDevices = computed(() => {
   const q = search.value.trim().toLowerCase();
   return devices.value.filter((d) => {
@@ -112,6 +119,7 @@ const loadData = async (silent = false) => {
     const list = [...devRes.data].sort((a, b) => a.short_address - b.short_address);
     devices.value = list;
     deviceNames.value = namesRes.data || {};
+    loadError.value = '';
     for (const d of list) {
       if (d.type === 'gear' && !sliderTimers.has(d.long_address)) {
         delete draftLevels[d.long_address];
@@ -119,7 +127,9 @@ const loadData = async (silent = false) => {
       }
     }
   } catch (err) {
-    toast.error(getErrorMessage(err, 'Failed to load devices'));
+    const msg = getErrorMessage(err, 'Failed to load devices');
+    loadError.value = msg;
+    if (!silent) toast.error(msg);
   } finally {
     loading.value = false;
   }
@@ -183,7 +193,6 @@ const saveEdit = async (addr: string) => {
     return;
   }
 
-  savingName.value = true;
   const cleaned: DeviceNames = {};
   for (const [k, v] of Object.entries(deviceNames.value)) {
     const val = v.trim();
@@ -195,6 +204,12 @@ const saveEdit = async (addr: string) => {
     delete cleaned[addr];
   }
 
+  if (utf8Bytes(JSON.stringify(cleaned)) > 3071) {
+    toast.error('Device names storage limit exceeded');
+    return;
+  }
+
+  savingName.value = true;
   try {
     await api.saveDaliNames(cleaned);
     deviceNames.value = cleaned;
@@ -253,8 +268,8 @@ const sendLevel = async (d: DaliDevice, level: number) => {
     }
     if (lastSentLevels[addr] === level) {
       delete lastSentLevels[addr];
+      toast.error(getErrorMessage(err, 'Failed to set brightness'));
     }
-    toast.error(getErrorMessage(err, 'Failed to set brightness'));
   }
 };
 
@@ -360,6 +375,7 @@ onUnmounted(() => {
             type="button"
             class="btn btn-sm btn-icon"
             title="Refresh"
+            aria-label="Refresh devices"
             :disabled="loading"
             @click="loadData()"
         >
@@ -380,6 +396,7 @@ onUnmounted(() => {
               type="button"
               class="btn btn-sm"
               :disabled="busOp.busy.value"
+              aria-haspopup="menu"
               :aria-expanded="menuOpen"
               @click="menuOpen = !menuOpen"
           >
@@ -405,6 +422,11 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <div v-if="loadError && devices.length > 0" class="banner banner-danger">
+      <span>{{ loadError }}</span>
+      <button type="button" class="btn btn-sm" :disabled="loading" @click="loadData()">Retry</button>
+    </div>
+
     <div class="toolbar">
       <div class="search-wrap">
         <AppIcon name="search" :size="14" class="search-icon" />
@@ -428,24 +450,30 @@ onUnmounted(() => {
       <div class="segmented" role="tablist">
         <button
             type="button"
+            role="tab"
             class="segmented-btn"
             :class="{ active: filter === 'all' }"
+            :aria-selected="filter === 'all'"
             @click="filter = 'all'"
         >
           All <span class="count">{{ devices.length }}</span>
         </button>
         <button
             type="button"
+            role="tab"
             class="segmented-btn"
             :class="{ active: filter === 'gear' }"
+            :aria-selected="filter === 'gear'"
             @click="filter = 'gear'"
         >
           Lights <span class="count">{{ gears.length }}</span>
         </button>
         <button
             type="button"
+            role="tab"
             class="segmented-btn"
             :class="{ active: filter === 'input' }"
+            :aria-selected="filter === 'input'"
             @click="filter = 'input'"
         >
           Inputs <span class="count">{{ inputs.length }}</span>
@@ -453,8 +481,10 @@ onUnmounted(() => {
         <button
             v-if="issuesCount > 0 || filter === 'issues'"
             type="button"
+            role="tab"
             class="segmented-btn"
             :class="{ active: filter === 'issues' }"
+            :aria-selected="filter === 'issues'"
             @click="filter = 'issues'"
         >
           Issues <span class="count count-warn">{{ issuesCount }}</span>
@@ -464,6 +494,13 @@ onUnmounted(() => {
 
     <div v-if="loading && devices.length === 0" class="panel empty">
       <AppIcon name="refresh" :size="18" class="spin" />
+    </div>
+
+    <div v-else-if="loadError && devices.length === 0" class="panel panel-pad">
+      <div class="banner banner-danger">
+        <span>{{ loadError }}</span>
+        <button type="button" class="btn btn-sm" @click="loadData()">Retry</button>
+      </div>
     </div>
 
     <div v-else-if="devices.length === 0" class="panel empty">
@@ -519,14 +556,15 @@ onUnmounted(() => {
                       v-model="editingName"
                       type="text"
                       class="input input-sm rename-input"
+                      maxlength="48"
                       placeholder="Device name"
                       :disabled="savingName"
                       @keydown.escape.prevent="cancelEdit"
                   />
-                  <button type="submit" class="btn btn-primary btn-sm btn-icon" :disabled="savingName" title="Save">
+                  <button type="submit" class="btn btn-primary btn-sm btn-icon" :disabled="savingName" title="Save" aria-label="Save name">
                     <AppIcon name="check" :size="13" />
                   </button>
-                  <button type="button" class="btn btn-ghost btn-sm btn-icon" :disabled="savingName" title="Cancel" @click="cancelEdit">
+                  <button type="button" class="btn btn-ghost btn-sm btn-icon" :disabled="savingName" title="Cancel" aria-label="Cancel rename" @click="cancelEdit">
                     <AppIcon name="x" :size="13" />
                   </button>
                 </form>
@@ -537,6 +575,7 @@ onUnmounted(() => {
                       type="button"
                       class="edit-btn"
                       title="Rename"
+                      :aria-label="`Rename ${displayName(d)}`"
                       @click="startEdit(d)"
                   >
                     <AppIcon name="edit" :size="12" />
@@ -560,7 +599,8 @@ onUnmounted(() => {
                   type="button"
                   class="btn btn-ghost btn-sm btn-icon"
                   title="Blink"
-                  :disabled="!d.available || Boolean(blinkingAddr)"
+                  :aria-label="`Blink ${displayName(d)}`"
+                  :disabled="!d.available || busOp.busy.value || Boolean(blinkingAddr)"
                   @click="blinkDevice(d)"
               >
                 <AppIcon name="zap" :size="14" :class="{ 'accent-icon': blinkingAddr === d.long_address }" />
@@ -570,7 +610,7 @@ onUnmounted(() => {
                   type="button"
                   class="btn btn-sm power-btn"
                   :class="getLevel(d) > 0 && d.available ? 'btn-primary' : ''"
-                  :disabled="!d.available || busyAddr[d.long_address] || blinkingAddr === d.long_address"
+                  :disabled="!d.available || busOp.busy.value || busyAddr[d.long_address] || blinkingAddr === d.long_address"
                   @click="togglePower(d)"
               >
                 <AppIcon name="power" :size="13" />
@@ -585,7 +625,8 @@ onUnmounted(() => {
                     max="254"
                     step="1"
                     :value="getLevel(d)"
-                    :disabled="!d.available || busyAddr[d.long_address] || blinkingAddr === d.long_address"
+                    :style="{ '--pct': `${(getLevel(d) / 254) * 100}%` }"
+                    :disabled="!d.available || busOp.busy.value || busyAddr[d.long_address] || blinkingAddr === d.long_address"
                     :aria-label="`Brightness for ${displayName(d)}`"
                     @input="onSliderInput(d, $event)"
                     @change="onSliderChange(d, $event)"
@@ -598,6 +639,7 @@ onUnmounted(() => {
                   class="btn btn-ghost btn-sm btn-icon"
                   :aria-expanded="Boolean(expanded[d.long_address])"
                   title="Parameters"
+                  :aria-label="`Parameters for ${displayName(d)}`"
                   @click="toggleExpand(d.long_address)"
               >
                 <AppIcon :name="expanded[d.long_address] ? 'chevron-down' : 'chevron-right'" :size="14" />
@@ -612,11 +654,11 @@ onUnmounted(() => {
             </div>
             <div class="param-item">
               <span class="param-k">Power-on</span>
-              <span class="mono">{{ d.on_level ?? '—' }}</span>
+              <span class="mono">{{ formatDaliLevel(d.on_level) }}</span>
             </div>
             <div class="param-item">
               <span class="param-k">System fail</span>
-              <span class="mono">{{ d.fail_level ?? '—' }}</span>
+              <span class="mono">{{ formatDaliLevel(d.fail_level) }}</span>
             </div>
             <div class="param-item">
               <span class="param-k">GTIN</span>
@@ -650,21 +692,22 @@ onUnmounted(() => {
                     v-model="editingName"
                     type="text"
                     class="input input-sm rename-input"
+                    maxlength="48"
                     placeholder="Sensor name"
                     :disabled="savingName"
                     @keydown.escape.prevent="cancelEdit"
                 />
-                <button type="submit" class="btn btn-primary btn-sm btn-icon" :disabled="savingName" title="Save">
+                <button type="submit" class="btn btn-primary btn-sm btn-icon" :disabled="savingName" title="Save" aria-label="Save name">
                   <AppIcon name="check" :size="13" />
                 </button>
-                <button type="button" class="btn btn-ghost btn-sm btn-icon" :disabled="savingName" title="Cancel" @click="cancelEdit">
+                <button type="button" class="btn btn-ghost btn-sm btn-icon" :disabled="savingName" title="Cancel" aria-label="Cancel rename" @click="cancelEdit">
                   <AppIcon name="x" :size="13" />
                 </button>
               </form>
 
               <div v-else class="name-line">
                 <span class="device-name" @dblclick="startEdit(d)">{{ displayName(d) }}</span>
-                <button type="button" class="edit-btn" title="Rename" @click="startEdit(d)">
+                <button type="button" class="edit-btn" title="Rename" :aria-label="`Rename ${displayName(d)}`" @click="startEdit(d)">
                   <AppIcon name="edit" :size="12" />
                 </button>
               </div>
@@ -726,6 +769,11 @@ onUnmounted(() => {
   background: var(--bg-subtle);
 }
 
+.dropdown-item:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--ring);
+}
+
 .toolbar {
   display: flex;
   align-items: center;
@@ -770,6 +818,11 @@ onUnmounted(() => {
 
 .search-clear:hover {
   color: var(--text);
+}
+
+.search-clear:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ring);
 }
 
 .count {
@@ -853,9 +906,16 @@ onUnmounted(() => {
   color: var(--text);
 }
 
+.edit-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ring);
+}
+
 @media (hover: none) {
   .edit-btn {
     opacity: 0.85;
+    width: 32px;
+    height: 32px;
   }
 }
 

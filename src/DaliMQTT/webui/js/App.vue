@@ -5,12 +5,14 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue';
-import { api, clearAuth, onUnauthorized, setAuthToken } from './api';
+import axios from 'axios';
+import { api, clearAuth, getErrorMessage, onUnauthorized, setAuthToken } from './api';
 import { resetBusOperation, useBusOperation } from './composables/useBusOperation';
 import { confirmDialog } from './composables/useConfirm';
 import { useTheme } from './composables/useTheme';
 import type { AppRoute, SystemInfo } from './types';
 import AppIcon, { type IconName } from './components/ui/AppIcon.vue';
+import BrandLogo from './components/ui/BrandLogo.vue';
 import ConfirmDialog from './components/ui/ConfirmDialog.vue';
 import ToastHost from './components/ui/ToastHost.vue';
 import LoginView from './components/LoginView.vue';
@@ -33,14 +35,17 @@ const { isDark, toggleTheme } = useTheme();
 const busOp = useBusOperation();
 
 const authChecking = ref(true);
+const bootError = ref('');
 const loggedIn = ref(false);
 const configured = ref(true);
 const systemInfo = ref<SystemInfo | null>(null);
 const loginNotice = ref('');
 const activeRoute = ref<AppRoute>('overview');
 const hasUnsavedChanges = ref(false);
+const otaBusy = ref(false);
 const devicesFilter = ref<'all' | 'gear' | 'input' | 'issues'>('all');
 
+let navigating = false;
 let statusTimer: ReturnType<typeof setInterval> | null = null;
 
 const mqttConnected = computed(() => systemInfo.value?.mqtt_status === 'Connected');
@@ -50,35 +55,55 @@ function parseHashRoute(): AppRoute {
   return VALID_ROUTES.has(raw) ? (raw as AppRoute) : 'overview';
 }
 
-function setHash(route: AppRoute): void {
+function setHash(route: AppRoute, mode: 'push' | 'replace' = 'push'): void {
   const target = `#${route}`;
   if (window.location.hash !== target) {
-    window.history.replaceState(null, '', target);
+    if (mode === 'push') {
+      window.history.pushState(null, '', target);
+    } else {
+      window.history.replaceState(null, '', target);
+    }
   }
 }
 
-async function navigate(route: AppRoute): Promise<void> {
-  if (route === activeRoute.value) return;
+async function navigate(route: AppRoute, pushHistory = true): Promise<void> {
+  if (route === activeRoute.value || navigating) return;
 
-  if (hasUnsavedChanges.value) {
-    const ok = await confirmDialog({
-      title: 'Unsaved changes',
-      message: 'Leave this page and discard unsaved changes?',
-      confirmText: 'Discard',
-      danger: true,
-    });
+  if (otaBusy.value || hasUnsavedChanges.value) {
+    navigating = true;
+    let ok = false;
+    try {
+      ok = await confirmDialog(
+          otaBusy.value
+              ? {
+                  title: 'Update in progress',
+                  message: 'Leave this page while firmware update or reboot is active?',
+                  confirmText: 'Leave',
+                  danger: true,
+                }
+              : {
+                  title: 'Unsaved changes',
+                  message: 'Leave this page and discard unsaved changes?',
+                  confirmText: 'Discard',
+                  danger: true,
+                },
+      );
+    } finally {
+      navigating = false;
+    }
     if (!ok) {
-      setHash(activeRoute.value);
+      setHash(activeRoute.value, 'replace');
       return;
     }
     hasUnsavedChanges.value = false;
+    otaBusy.value = false;
   }
 
   if (route !== 'devices') {
     devicesFilter.value = 'all';
   }
   activeRoute.value = route;
-  setHash(route);
+  setHash(route, pushHistory ? 'push' : 'replace');
 }
 
 const openDevices = (filter: 'all' | 'gear' | 'input' | 'issues') => {
@@ -86,12 +111,18 @@ const openDevices = (filter: 'all' | 'gear' | 'input' | 'issues') => {
   void navigate('devices');
 };
 
-const onHashChange = () => {
+const onPopState = () => {
   if (!loggedIn.value || !configured.value) return;
   const next = parseHashRoute();
   if (next !== activeRoute.value) {
-    void navigate(next);
+    void navigate(next, false);
   }
+};
+
+const onBeforeUnload = (e: BeforeUnloadEvent) => {
+  if (!hasUnsavedChanges.value && !otaBusy.value) return;
+  e.preventDefault();
+  e.returnValue = '';
 };
 
 function stopStatusTimer(): void {
@@ -117,12 +148,13 @@ function startStatusTimer(): void {
 const enterSession = (info: SystemInfo) => {
   systemInfo.value = info;
   configured.value = info.configured;
+  bootError.value = '';
   loginNotice.value = '';
   loggedIn.value = true;
 
   if (info.configured) {
     activeRoute.value = parseHashRoute();
-    setHash(activeRoute.value);
+    setHash(activeRoute.value, 'replace');
     void busOp.syncBusOperation();
     startStatusTimer();
   }
@@ -135,8 +167,32 @@ const handleLogout = (notice = '') => {
   localStorage.removeItem('auth');
   loggedIn.value = false;
   hasUnsavedChanges.value = false;
+  otaBusy.value = false;
+  bootError.value = '';
   systemInfo.value = null;
   loginNotice.value = notice;
+};
+
+const requestLogout = async () => {
+  if (otaBusy.value || hasUnsavedChanges.value) {
+    const ok = await confirmDialog(
+        otaBusy.value
+            ? {
+                title: 'Update in progress',
+                message: 'Sign out while firmware update or reboot is active?',
+                confirmText: 'Sign out',
+                danger: true,
+              }
+            : {
+                title: 'Unsaved changes',
+                message: 'Sign out and discard unsaved changes?',
+                confirmText: 'Sign out',
+                danger: true,
+              },
+    );
+    if (!ok) return;
+  }
+  handleLogout();
 };
 
 const handleSetupCompleted = async () => {
@@ -154,12 +210,18 @@ const checkStoredSession = async () => {
     authChecking.value = false;
     return;
   }
+  authChecking.value = true;
+  bootError.value = '';
   try {
     setAuthToken(token);
     const res = await api.getInfo();
     enterSession(res.data);
-  } catch {
-    handleLogout();
+  } catch (err) {
+    if (axios.isAxiosError(err) && err.response?.status === 401) {
+      handleLogout();
+    } else {
+      bootError.value = getErrorMessage(err, 'Device unreachable');
+    }
   } finally {
     authChecking.value = false;
   }
@@ -171,21 +233,39 @@ onMounted(() => {
       handleLogout('Session expired');
     }
   });
-  window.addEventListener('hashchange', onHashChange);
+  window.addEventListener('popstate', onPopState);
+  window.addEventListener('beforeunload', onBeforeUnload);
   void checkStoredSession();
 });
 
 onUnmounted(() => {
   onUnauthorized(null);
-  window.removeEventListener('hashchange', onHashChange);
+  window.removeEventListener('popstate', onPopState);
+  window.removeEventListener('beforeunload', onBeforeUnload);
   stopStatusTimer();
   resetBusOperation();
 });
 </script>
 
 <template>
-  <div v-if="authChecking" class="boot-screen">
+  <div v-if="authChecking" class="boot-screen" role="status" aria-label="Loading">
     <AppIcon name="refresh" :size="20" class="spin muted" />
+  </div>
+
+  <div v-else-if="bootError" class="boot-screen">
+    <div class="panel panel-pad boot-card">
+      <div class="banner banner-danger">
+        <span>{{ bootError }}</span>
+      </div>
+      <div class="row">
+        <button type="button" class="btn btn-primary btn-sm" @click="checkStoredSession">
+          Retry
+        </button>
+        <button type="button" class="btn btn-ghost btn-sm" @click="handleLogout()">
+          Sign out
+        </button>
+      </div>
+    </div>
   </div>
 
   <LoginView
@@ -197,7 +277,7 @@ onUnmounted(() => {
   <SetupWizard
       v-else-if="!configured"
       :network-type="systemInfo?.network_type || 'Wi-Fi'"
-      @logout="handleLogout()"
+      @logout="(notice) => handleLogout(notice)"
       @completed="handleSetupCompleted"
   />
 
@@ -205,10 +285,8 @@ onUnmounted(() => {
     <header class="topbar">
       <div class="container topbar-inner">
         <a href="#overview" class="brand" @click.prevent="navigate('overview')">
-          <span class="brand-mark">
-            <AppIcon name="bulb" :size="15" />
-          </span>
-          <span class="brand-name">DALI Bridge</span>
+          <BrandLogo :size="30" />
+          <span class="brand-name" :class="{ 'hide-xs': busOp.busy.value }">DALI Bridge</span>
         </a>
 
         <nav class="top-nav" aria-label="Primary">
@@ -226,7 +304,7 @@ onUnmounted(() => {
         </nav>
 
         <div class="topbar-right">
-          <span v-if="busOp.busy.value" class="badge badge-accent">
+          <span v-if="busOp.busy.value" class="badge badge-accent bus-badge">
             <span class="dot dot-accent dot-pulse" />
             <span>{{ busOp.label.value }}</span>
           </span>
@@ -244,6 +322,7 @@ onUnmounted(() => {
               type="button"
               class="btn btn-ghost btn-icon btn-sm"
               :title="isDark ? 'Light theme' : 'Dark theme'"
+              :aria-label="isDark ? 'Switch to light theme' : 'Switch to dark theme'"
               @click="toggleTheme"
           >
             <AppIcon :name="isDark ? 'sun' : 'moon'" :size="15" />
@@ -253,7 +332,8 @@ onUnmounted(() => {
               type="button"
               class="btn btn-ghost btn-icon btn-sm"
               title="Sign out"
-              @click="handleLogout()"
+              aria-label="Sign out"
+              @click="requestLogout"
           >
             <AppIcon name="logout" :size="15" />
           </button>
@@ -278,6 +358,7 @@ onUnmounted(() => {
       <SettingsPage
         v-else-if="activeRoute === 'settings'"
         @dirty="(v) => (hasUnsavedChanges = v)"
+        @ota-busy="(v) => (otaBusy = v)"
         @logout="(notice) => handleLogout(notice)"
         @info-updated="(info) => (systemInfo = info)"
       />
@@ -308,6 +389,13 @@ onUnmounted(() => {
   min-height: 100dvh;
   display: grid;
   place-items: center;
+}
+
+.boot-card {
+  width: min(360px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
 }
 
 .app-shell {
@@ -350,15 +438,10 @@ onUnmounted(() => {
   text-decoration: none;
 }
 
-.brand-mark {
-  width: 30px;
-  height: 30px;
+.brand:focus-visible {
+  outline: none;
   border-radius: var(--radius-sm);
-  background: var(--accent-soft);
-  color: var(--accent);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  box-shadow: 0 0 0 3px var(--ring);
 }
 
 .top-nav {
@@ -374,6 +457,7 @@ onUnmounted(() => {
   font-size: 0.875rem;
   font-weight: 500;
   white-space: nowrap;
+  text-decoration: none;
   transition: background var(--ease), color var(--ease);
 }
 
@@ -381,6 +465,11 @@ onUnmounted(() => {
   color: var(--text);
   background: var(--bg-subtle);
   text-decoration: none;
+}
+
+.nav-link:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--ring);
 }
 
 .nav-link.active {
@@ -393,6 +482,17 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
+}
+
+.bus-badge {
+  max-width: 150px;
+}
+
+.bus-badge > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .mqtt-pill {
@@ -420,21 +520,26 @@ onUnmounted(() => {
 }
 
 @media (max-width: 680px) {
+  .topbar-inner {
+    gap: 10px;
+  }
+
   .top-nav {
     display: none;
   }
 
-  .mqtt-label {
-    display: none;
+  .topbar-right {
+    gap: 4px;
   }
 
   .mqtt-pill {
-    padding: 0 7px;
+    padding: 0 8px;
+    font-size: 0.75rem;
   }
 
   .app-main {
     padding-top: 14px;
-    padding-bottom: calc(var(--bottom-nav-h) + 20px);
+    padding-bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom) + 20px);
   }
 
   .bottom-nav {
@@ -445,7 +550,7 @@ onUnmounted(() => {
     z-index: 30;
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    height: var(--bottom-nav-h);
+    height: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom));
     padding-bottom: env(safe-area-inset-bottom);
     background: var(--bg-elevated);
     background: color-mix(in srgb, var(--bg-elevated) 92%, transparent);
@@ -467,7 +572,18 @@ onUnmounted(() => {
   }
 
   .bottom-nav-btn.active {
-    color: var(--accent);
+    color: var(--accent-text);
+  }
+
+  .bottom-nav-btn:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--ring);
+  }
+}
+
+@media (max-width: 440px) {
+  .brand-name.hide-xs {
+    display: none;
   }
 }
 </style>

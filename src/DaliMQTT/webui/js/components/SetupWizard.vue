@@ -10,14 +10,23 @@ import { api, clearAuth, getErrorMessage, setAuth } from '../api';
 import { useTheme } from '../composables/useTheme';
 import { toast } from '../composables/useToast';
 import type { ConfigData } from '../types';
+import {
+  FIELD_LIMITS,
+  checkMaxBytes,
+  validateGpio,
+  validateMdnsDomain,
+  validateMqttUri,
+  validateTopic,
+} from '../validation';
 import AppIcon from './ui/AppIcon.vue';
+import BrandLogo from './ui/BrandLogo.vue';
 
 const props = defineProps<{
   networkType: string;
 }>();
 
 const emit = defineEmits<{
-  logout: [];
+  logout: [notice?: string];
   completed: [];
 }>();
 
@@ -26,12 +35,15 @@ const { isDark, toggleTheme } = useTheme();
 const isEthernet = computed(() => props.networkType === 'Ethernet');
 const step = ref<1 | 2>(isEthernet.value ? 2 : 1);
 const loading = ref(true);
+const loadError = ref('');
 const saving = ref(false);
 const submitted = ref(false);
+const manualReconnect = ref(false);
 const showWifiPass = ref(false);
 const showMqttPass = ref(false);
 const advancedOpen = ref(false);
 const loadedHttpUser = ref('');
+const loadedHttpDomain = ref('dalimqtt');
 const certInput = ref<HTMLInputElement | null>(null);
 const errors = reactive<Record<string, string>>({});
 
@@ -56,6 +68,14 @@ const config = ref<ConfigData>({
   hass_discovery_prefix: 'homeassistant',
 });
 
+const targetUrl = computed(
+    () => `http://${config.value.http_domain.trim() || 'dalimqtt'}.local`,
+);
+
+const clearError = (key: string) => {
+  delete errors[key];
+};
+
 const clearErrors = () => {
   for (const key of Object.keys(errors)) {
     delete errors[key];
@@ -64,6 +84,7 @@ const clearErrors = () => {
 
 const loadDefaults = async () => {
   loading.value = true;
+  loadError.value = '';
   try {
     const res = await api.getConfig();
     config.value = {
@@ -75,61 +96,78 @@ const loadDefaults = async () => {
       mqtt_ca_cert: '',
     };
     loadedHttpUser.value = res.data.http_user || 'admin';
+    loadedHttpDomain.value = (res.data.http_domain || 'dalimqtt').trim();
   } catch (err) {
-    toast.error(getErrorMessage(err, 'Failed to load defaults'));
+    const msg = getErrorMessage(err, 'Failed to load defaults');
+    loadError.value = msg;
+    toast.error(msg);
   } finally {
     loading.value = false;
   }
 };
 
 const validateStep1 = (): boolean => {
-  clearErrors();
-  if (!isEthernet.value && !config.value.wifi_ssid.trim()) {
+  clearError('wifi_ssid');
+  clearError('wifi_password');
+  if (isEthernet.value) return true;
+
+  let ok = true;
+  const ssid = config.value.wifi_ssid.trim();
+  if (!ssid) {
     errors.wifi_ssid = 'Required';
-    return false;
+    ok = false;
+  } else {
+    const ssidErr = checkMaxBytes(ssid, FIELD_LIMITS.wifi_ssid);
+    if (ssidErr) {
+      errors.wifi_ssid = ssidErr;
+      ok = false;
+    }
   }
-  return true;
+  const passErr = checkMaxBytes(config.value.wifi_password, FIELD_LIMITS.wifi_password);
+  if (passErr) {
+    errors.wifi_password = passErr;
+    ok = false;
+  }
+  return ok;
 };
 
 const validateStep2 = (): boolean => {
   clearErrors();
   let ok = true;
+  let openAdv = false;
 
-  const uri = config.value.mqtt_uri.trim();
-  if (!uri) {
-    errors.mqtt_uri = 'Required';
-    ok = false;
-  } else if (!/^(mqtt|mqtts|ssl|ws|wss):\/\/.+/i.test(uri)) {
-    errors.mqtt_uri = 'Use mqtt:// or mqtts:// scheme';
-    ok = false;
-  }
 
-  if (!config.value.client_id.trim()) {
-    errors.client_id = 'Required';
-    advancedOpen.value = true;
+  const setErr = (key: string, msg: string | null, isAdv = false) => {
+    if (!msg) return;
+    errors[key] = msg;
     ok = false;
-  }
+    if (isAdv) openAdv = true;
+  };
 
-  if (!config.value.http_user.trim()) {
-    errors.http_user = 'Required';
-    advancedOpen.value = true;
-    ok = false;
-  }
+  setErr('mqtt_uri', validateMqttUri(config.value.mqtt_uri));
+  setErr('mqtt_user', checkMaxBytes(config.value.mqtt_user?.trim(), FIELD_LIMITS.mqtt_user));
+  setErr('mqtt_pass', checkMaxBytes(config.value.mqtt_pass, FIELD_LIMITS.mqtt_pass));
+  setErr('mqtt_base_topic', validateTopic(config.value.mqtt_base_topic, FIELD_LIMITS.mqtt_base_topic));
+
+  const cid = config.value.client_id.trim();
+  setErr('client_id', !cid ? 'Required' : checkMaxBytes(cid, FIELD_LIMITS.client_id), true);
+  setErr('http_domain', validateMdnsDomain(config.value.http_domain), true);
+
+  const huser = config.value.http_user.trim();
+  setErr('http_user', !huser ? 'Required' : checkMaxBytes(huser, FIELD_LIMITS.http_user), true);
+  setErr('http_pass', checkMaxBytes(config.value.http_pass, FIELD_LIMITS.http_pass), true);
+  setErr('mqtt_ca_cert', checkMaxBytes(config.value.mqtt_ca_cert, FIELD_LIMITS.mqtt_ca_cert), true);
 
   const bus0 = config.value.buses?.[0];
   if (bus0?.enabled) {
-    if (!Number.isInteger(bus0.rx_pin) || bus0.rx_pin < -1 || bus0.rx_pin > 48) {
-      errors.rx_pin = 'GPIO -1..48';
-      advancedOpen.value = true;
-      ok = false;
-    }
-    if (!Number.isInteger(bus0.tx_pin) || bus0.tx_pin < -1 || bus0.tx_pin > 48) {
-      errors.tx_pin = 'GPIO -1..48';
-      advancedOpen.value = true;
-      ok = false;
-    }
+    setErr('rx_pin', validateGpio(bus0.rx_pin), true);
+    const txErr =
+        validateGpio(bus0.tx_pin) ||
+        (bus0.rx_pin >= 0 && bus0.rx_pin === bus0.tx_pin ? 'Must differ from RX' : null);
+    setErr('tx_pin', txErr, true);
   }
 
+  if (openAdv) advancedOpen.value = true;
   return ok;
 };
 
@@ -147,6 +185,7 @@ const handleCertSelect = (event: Event) => {
   reader.onload = () => {
     if (typeof reader.result === 'string') {
       config.value.mqtt_ca_cert = reader.result;
+      clearError('mqtt_ca_cert');
     }
   };
   reader.readAsText(file);
@@ -168,7 +207,7 @@ const scheduleOnlinePoll = (delayMs: number) => {
     } catch (err) {
       if (!isMounted) return;
       if (axios.isAxiosError(err) && err.response?.status === 401) {
-        emit('logout');
+        emit('logout', 'Username updated — sign in again');
         return;
       }
       // Still rebooting
@@ -178,7 +217,7 @@ const scheduleOnlinePoll = (delayMs: number) => {
 };
 
 const pollUntilOnline = () => {
-  scheduleOnlinePoll(2500);
+  scheduleOnlinePoll(3000);
 };
 
 const handleSave = async () => {
@@ -193,6 +232,7 @@ const handleSave = async () => {
     ...config.value,
     wifi_ssid: config.value.wifi_ssid.trim(),
     mqtt_uri: config.value.mqtt_uri.trim(),
+    mqtt_user: (config.value.mqtt_user || '').trim(),
     mqtt_base_topic: config.value.mqtt_base_topic.trim() || 'dali_bridge',
     client_id: config.value.client_id.trim(),
     http_domain: config.value.http_domain.trim() || 'dalimqtt',
@@ -206,11 +246,13 @@ const handleSave = async () => {
     delete payload.mqtt_ca_cert;
   }
 
+  const userChanged = payload.http_user !== loadedHttpUser.value;
+  const passChanged = Boolean(payload.http_pass);
+  const domainChanged = payload.http_domain !== loadedHttpDomain.value;
+
   try {
     await api.saveConfig(payload);
 
-    const userChanged = payload.http_user !== loadedHttpUser.value;
-    const passChanged = Boolean(payload.http_pass);
     if (passChanged && payload.http_user) {
       const token = setAuth(payload.http_user, payload.http_pass!);
       localStorage.setItem('auth', token);
@@ -219,8 +261,9 @@ const handleSave = async () => {
       localStorage.removeItem('auth');
     }
 
+    manualReconnect.value = !isEthernet.value || domainChanged;
     submitted.value = true;
-    if (isEthernet.value) {
+    if (!manualReconnect.value) {
       pollUntilOnline();
     }
   } catch (err) {
@@ -242,9 +285,7 @@ onUnmounted(() => {
   <div class="setup-shell">
     <header class="setup-top">
       <div class="row">
-        <span class="brand-mark">
-          <AppIcon name="bulb" :size="16" />
-        </span>
+        <BrandLogo :size="28" />
         <strong>DALI2MQTT</strong>
         <span class="badge">Setup</span>
       </div>
@@ -253,6 +294,7 @@ onUnmounted(() => {
             type="button"
             class="btn btn-ghost btn-icon btn-sm"
             :title="isDark ? 'Light theme' : 'Dark theme'"
+            :aria-label="isDark ? 'Switch to light theme' : 'Switch to dark theme'"
             @click="toggleTheme"
         >
           <AppIcon :name="isDark ? 'sun' : 'moon'" :size="15" />
@@ -261,6 +303,7 @@ onUnmounted(() => {
             type="button"
             class="btn btn-ghost btn-icon btn-sm"
             title="Sign out"
+            aria-label="Sign out"
             @click="emit('logout')"
         >
           <AppIcon name="logout" :size="15" />
@@ -275,13 +318,16 @@ onUnmounted(() => {
         </span>
         <h2>Configuration saved</h2>
         <p v-if="!isEthernet" class="secondary-text">
-          Bridge is restarting and connecting to <strong>{{ config.wifi_ssid }}</strong>.
+          Bridge is restarting and connecting to <strong>{{ config.wifi_ssid.trim() }}</strong>.
           Reconnect to your network and open:
+        </p>
+        <p v-else-if="manualReconnect" class="secondary-text">
+          Bridge is restarting with the new domain. Open:
         </p>
         <p v-else class="secondary-text">
           Bridge is restarting. Waiting for reconnect…
         </p>
-        <code class="mono">http://{{ config.http_domain || 'dalimqtt' }}.local</code>
+        <a :href="targetUrl" class="mono">{{ targetUrl }}</a>
       </div>
 
       <div v-else class="panel setup-card">
@@ -308,8 +354,19 @@ onUnmounted(() => {
           </button>
         </div>
 
+        <div v-else class="panel-header">
+          <h3>Initial Setup</h3>
+        </div>
+
         <div v-if="loading" class="empty">
           <AppIcon name="refresh" :size="18" class="spin" />
+        </div>
+
+        <div v-else-if="loadError" class="panel-pad">
+          <div class="banner banner-danger">
+            <span>{{ loadError }}</span>
+            <button type="button" class="btn btn-sm" @click="loadDefaults">Retry</button>
+          </div>
         </div>
 
         <form v-else class="setup-form" novalidate @submit.prevent="step === 1 ? goNext() : handleSave()">
@@ -322,8 +379,10 @@ onUnmounted(() => {
                   type="text"
                   class="input"
                   :class="{ invalid: errors.wifi_ssid }"
+                  :maxlength="FIELD_LIMITS.wifi_ssid"
                   placeholder="2.4 GHz network name"
                   autocomplete="off"
+                  @input="clearError('wifi_ssid')"
               />
               <span v-if="errors.wifi_ssid" class="error-text">{{ errors.wifi_ssid }}</span>
             </div>
@@ -336,8 +395,11 @@ onUnmounted(() => {
                     v-model="config.wifi_password"
                     :type="showWifiPass ? 'text' : 'password'"
                     class="input pass-input"
+                    :class="{ invalid: errors.wifi_password }"
+                    :maxlength="FIELD_LIMITS.wifi_password"
                     :placeholder="config.has_wifi_pass ? 'Unchanged' : 'Optional for open network'"
                     autocomplete="new-password"
+                    @input="clearError('wifi_password')"
                 />
                 <button
                     type="button"
@@ -348,6 +410,7 @@ onUnmounted(() => {
                   <AppIcon :name="showWifiPass ? 'eye-off' : 'eye'" :size="15" />
                 </button>
               </div>
+              <span v-if="errors.wifi_password" class="error-text">{{ errors.wifi_password }}</span>
             </div>
 
             <div class="setup-actions">
@@ -368,8 +431,10 @@ onUnmounted(() => {
                   type="text"
                   class="input mono"
                   :class="{ invalid: errors.mqtt_uri }"
+                  :maxlength="FIELD_LIMITS.mqtt_uri"
                   placeholder="mqtt://192.168.1.10:1883"
                   autocomplete="off"
+                  @input="clearError('mqtt_uri')"
               />
               <span v-if="errors.mqtt_uri" class="error-text">{{ errors.mqtt_uri }}</span>
             </div>
@@ -377,7 +442,17 @@ onUnmounted(() => {
             <div class="field-grid">
               <div class="field">
                 <label class="label" for="setup-muser">Username</label>
-                <input id="setup-muser" v-model="config.mqtt_user" type="text" class="input" autocomplete="off" />
+                <input
+                    id="setup-muser"
+                    v-model="config.mqtt_user"
+                    type="text"
+                    class="input"
+                    :class="{ invalid: errors.mqtt_user }"
+                    :maxlength="FIELD_LIMITS.mqtt_user"
+                    autocomplete="off"
+                    @input="clearError('mqtt_user')"
+                />
+                <span v-if="errors.mqtt_user" class="error-text">{{ errors.mqtt_user }}</span>
               </div>
               <div class="field">
                 <label class="label" for="setup-mpass">Password</label>
@@ -387,8 +462,11 @@ onUnmounted(() => {
                       v-model="config.mqtt_pass"
                       :type="showMqttPass ? 'text' : 'password'"
                       class="input pass-input"
+                      :class="{ invalid: errors.mqtt_pass }"
+                      :maxlength="FIELD_LIMITS.mqtt_pass"
                       :placeholder="config.has_mqtt_pass ? 'Unchanged' : ''"
                       autocomplete="new-password"
+                      @input="clearError('mqtt_pass')"
                   />
                   <button
                       type="button"
@@ -399,12 +477,23 @@ onUnmounted(() => {
                     <AppIcon :name="showMqttPass ? 'eye-off' : 'eye'" :size="15" />
                   </button>
                 </div>
+                <span v-if="errors.mqtt_pass" class="error-text">{{ errors.mqtt_pass }}</span>
               </div>
             </div>
 
             <div class="field">
               <label class="label" for="setup-topic">Base Topic</label>
-              <input id="setup-topic" v-model="config.mqtt_base_topic" type="text" class="input mono" placeholder="dali_bridge" />
+              <input
+                  id="setup-topic"
+                  v-model="config.mqtt_base_topic"
+                  type="text"
+                  class="input mono"
+                  :class="{ invalid: errors.mqtt_base_topic }"
+                  :maxlength="FIELD_LIMITS.mqtt_base_topic"
+                  placeholder="dali_bridge"
+                  @input="clearError('mqtt_base_topic')"
+              />
+              <span v-if="errors.mqtt_base_topic" class="error-text">{{ errors.mqtt_base_topic }}</span>
             </div>
 
             <label class="switch">
@@ -428,12 +517,24 @@ onUnmounted(() => {
                         type="text"
                         class="input input-sm mono"
                         :class="{ invalid: errors.client_id }"
+                        :maxlength="FIELD_LIMITS.client_id"
+                        @input="clearError('client_id')"
                     />
                     <span v-if="errors.client_id" class="error-text">{{ errors.client_id }}</span>
                   </div>
                   <div class="field">
                     <label class="label" for="setup-mdns">mDNS Domain</label>
-                    <input id="setup-mdns" v-model="config.http_domain" type="text" class="input input-sm mono" />
+                    <input
+                        id="setup-mdns"
+                        v-model="config.http_domain"
+                        type="text"
+                        class="input input-sm mono"
+                        :class="{ invalid: errors.http_domain }"
+                        :maxlength="FIELD_LIMITS.http_domain"
+                        @input="clearError('http_domain')"
+                    />
+                    <span v-if="errors.http_domain" class="error-text">{{ errors.http_domain }}</span>
+                    <span v-else class="hint mono">{{ targetUrl }}</span>
                   </div>
                 </div>
 
@@ -446,7 +547,10 @@ onUnmounted(() => {
                         type="text"
                         class="input input-sm"
                         :class="{ invalid: errors.http_user }"
+                        :maxlength="FIELD_LIMITS.http_user"
+                        @input="clearError('http_user')"
                     />
+                    <span v-if="errors.http_user" class="error-text">{{ errors.http_user }}</span>
                   </div>
                   <div class="field">
                     <label class="label" for="setup-hpass">WebUI Password</label>
@@ -455,21 +559,43 @@ onUnmounted(() => {
                         v-model="config.http_pass"
                         type="password"
                         class="input input-sm"
+                        :class="{ invalid: errors.http_pass }"
+                        :maxlength="FIELD_LIMITS.http_pass"
                         placeholder="Unchanged"
                         autocomplete="new-password"
+                        @input="clearError('http_pass')"
                     />
+                    <span v-if="errors.http_pass" class="error-text">{{ errors.http_pass }}</span>
                   </div>
                 </div>
 
                 <div v-if="config.buses && config.buses[0]" class="field-grid">
                   <div class="field">
                     <label class="label" for="setup-rx">DALI RX GPIO</label>
-                    <input id="setup-rx" v-model.number="config.buses[0].rx_pin" type="number" min="-1" max="48" class="input input-sm mono" :class="{ invalid: errors.rx_pin }" />
+                    <input
+                        id="setup-rx"
+                        v-model.number="config.buses[0].rx_pin"
+                        type="number"
+                        min="-1"
+                        max="48"
+                        class="input input-sm mono"
+                        :class="{ invalid: errors.rx_pin }"
+                        @input="clearError('rx_pin'); clearError('tx_pin')"
+                    />
                     <span v-if="errors.rx_pin" class="error-text">{{ errors.rx_pin }}</span>
                   </div>
                   <div class="field">
                     <label class="label" for="setup-tx">DALI TX GPIO</label>
-                    <input id="setup-tx" v-model.number="config.buses[0].tx_pin" type="number" min="-1" max="48" class="input input-sm mono" :class="{ invalid: errors.tx_pin }" />
+                    <input
+                        id="setup-tx"
+                        v-model.number="config.buses[0].tx_pin"
+                        type="number"
+                        min="-1"
+                        max="48"
+                        class="input input-sm mono"
+                        :class="{ invalid: errors.tx_pin }"
+                        @input="clearError('tx_pin')"
+                    />
                     <span v-if="errors.tx_pin" class="error-text">{{ errors.tx_pin }}</span>
                   </div>
                 </div>
@@ -489,8 +615,11 @@ onUnmounted(() => {
                       v-model="config.mqtt_ca_cert"
                       rows="3"
                       class="textarea mono cert-box"
+                      :class="{ invalid: errors.mqtt_ca_cert }"
                       :placeholder="config.has_mqtt_ca_cert ? 'Installed (leave blank to keep)' : '-----BEGIN CERTIFICATE-----'"
+                      @input="clearError('mqtt_ca_cert')"
                   />
+                  <span v-if="errors.mqtt_ca_cert" class="error-text">{{ errors.mqtt_ca_cert }}</span>
                 </div>
               </div>
             </details>
@@ -530,17 +659,6 @@ onUnmounted(() => {
   justify-content: space-between;
 }
 
-.brand-mark {
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius-sm);
-  background: var(--accent-soft);
-  color: var(--accent);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-}
-
 .setup-main {
   flex: 1;
   display: flex;
@@ -574,6 +692,12 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
+.step-item:focus-visible {
+  outline: none;
+  border-radius: var(--radius-sm);
+  box-shadow: 0 0 0 2px var(--ring);
+}
+
 .step-item:disabled {
   cursor: not-allowed;
   opacity: 0.5;
@@ -584,7 +708,7 @@ onUnmounted(() => {
 }
 
 .step-item.done {
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .step-num {
@@ -607,7 +731,7 @@ onUnmounted(() => {
 .step-item.done .step-num {
   background: var(--accent-soft);
   border-color: transparent;
-  color: var(--accent);
+  color: var(--accent-text);
 }
 
 .step-line {
@@ -650,6 +774,11 @@ onUnmounted(() => {
 
 .pass-toggle:hover {
   color: var(--text);
+}
+
+.pass-toggle:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ring);
 }
 
 .adv-body {

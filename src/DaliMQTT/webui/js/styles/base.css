@@ -20,7 +20,7 @@ body {
   font: 15px/1.55 var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 h1, h2, h3, h4, p {
@@ -32,12 +32,14 @@ h2 { font-size: 1.1875rem; font-weight: 600; letter-spacing: -0.015em; line-heig
 h3 { font-size: 1rem; font-weight: 600; line-height: 1.4; }
 
 a {
-  color: var(--accent);
-  text-decoration: none;
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--border-strong);
 }
 
 a:hover {
-  text-decoration: underline;
+  text-decoration-color: currentColor;
 }
 
 code {
@@ -224,7 +226,7 @@ code {
 .btn-danger-soft {
   background: var(--danger-soft);
   border-color: transparent;
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .btn-danger-soft:hover:not(:disabled) {
@@ -273,7 +275,7 @@ code {
 }
 
 .label .req {
-  color: var(--danger);
+  color: var(--danger-text);
   margin-left: 2px;
 }
 
@@ -284,7 +286,7 @@ code {
 
 .error-text {
   font-size: 0.8125rem;
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 .input,
@@ -340,7 +342,8 @@ code {
 }
 
 .input.invalid,
-.select.invalid {
+.select.invalid,
+.textarea.invalid {
   border-color: var(--danger);
 }
 
@@ -387,6 +390,7 @@ code {
 
 .switch input:checked::after {
   transform: translateX(16px);
+  background: var(--accent-fg);
 }
 
 .switch input:focus-visible {
@@ -400,6 +404,7 @@ code {
 }
 
 .slider {
+  --pct: 0%;
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
@@ -421,7 +426,13 @@ code {
 .slider::-webkit-slider-runnable-track {
   height: 5px;
   border-radius: var(--radius-full);
-  background: var(--border-strong);
+  background: linear-gradient(
+    to right,
+    var(--accent) 0%,
+    var(--accent) var(--pct, 0%),
+    var(--border-strong) var(--pct, 0%),
+    var(--border-strong) 100%
+  );
 }
 
 .slider::-webkit-slider-thumb {
@@ -451,6 +462,12 @@ code {
   background: var(--border-strong);
 }
 
+.slider::-moz-range-progress {
+  height: 5px;
+  border-radius: var(--radius-full);
+  background: var(--accent);
+}
+
 .slider::-moz-range-thumb {
   width: 16px;
   height: 16px;
@@ -458,6 +475,15 @@ code {
   background: var(--accent);
   border: 2px solid var(--bg-elevated);
   box-shadow: 0 0 0 1px var(--accent);
+  transition: transform var(--ease);
+}
+
+.slider:not(:disabled):hover::-moz-range-thumb {
+  transform: scale(1.12);
+}
+
+.slider:focus-visible::-moz-range-thumb {
+  box-shadow: 0 0 0 3px var(--ring);
 }
 
 .segmented {
@@ -518,8 +544,8 @@ code {
 
 .badge-ok { background: var(--ok-soft); color: var(--ok); border-color: transparent; }
 .badge-warn { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
-.badge-danger { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
-.badge-accent { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.badge-danger { background: var(--danger-soft); color: var(--danger-text); border-color: transparent; }
+.badge-accent { background: var(--accent-soft); color: var(--accent-text); border-color: transparent; }
 
 .dot {
   width: 8px;
@@ -555,9 +581,9 @@ code {
   font-size: 0.875rem;
 }
 
-.banner-danger { background: var(--danger-soft); border-color: transparent; color: var(--danger); }
+.banner-danger { background: var(--danger-soft); border-color: transparent; color: var(--danger-text); }
 .banner-warn { background: var(--warn-soft); border-color: transparent; color: var(--warn); }
-.banner-accent { background: var(--accent-soft); border-color: transparent; color: var(--accent); }
+.banner-accent { background: var(--accent-soft); border-color: transparent; color: var(--accent-text); }
 
 .progress {
   width: 100%;
@@ -601,6 +627,12 @@ code {
   color: var(--text);
 }
 
+.disclosure summary:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--ring);
+  border-radius: var(--radius-lg);
+}
+
 .disclosure[open] summary {
   border-bottom: 1px solid var(--border);
   color: var(--text);
@@ -619,4 +651,14 @@ code {
 
 @keyframes spin {
   to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

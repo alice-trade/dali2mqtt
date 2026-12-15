@@ -168,7 +168,7 @@ onUnmounted(() => {
           type="button"
           class="scene-pill mono"
           :class="{ active: selectedScene === id }"
-          :disabled="saving || busOp.busy.value"
+          :disabled="loading || saving || busOp.busy.value"
           @click="selectScene(id)"
       >
         S{{ id }}
@@ -220,6 +220,7 @@ onUnmounted(() => {
               <input
                   type="checkbox"
                   :checked="(levels[d.long_address] ?? 255) !== 255"
+                  :aria-label="`Include ${deviceLabel(d)} in Scene ${selectedScene}`"
                   :disabled="loading || saving"
                   @change="toggleMember(d.long_address, ($event.target as HTMLInputElement).checked)"
               />
@@ -233,6 +234,7 @@ onUnmounted(() => {
                 step="1"
                 :disabled="loading || saving || (levels[d.long_address] ?? 255) === 255"
                 :value="(levels[d.long_address] ?? 255) === 255 ? 0 : levels[d.long_address]"
+                :style="{ '--pct': `${(levels[d.long_address] ?? 255) === 255 ? 0 : ((levels[d.long_address] ?? 0) / 254) * 100}%` }"
                 :aria-label="`Scene ${selectedScene} level for ${deviceLabel(d)}`"
                 @input="levels[d.long_address] = Number(($event.target as HTMLInputElement).value)"
             />
@@ -291,7 +293,12 @@ onUnmounted(() => {
 .scene-pill.active {
   background: var(--accent-soft);
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
+}
+
+.scene-pill:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ring);
 }
 
 .scene-head {

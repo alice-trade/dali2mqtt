@@ -69,6 +69,7 @@ function schedulePoll(session: number): void {
         stopPolling();
         status.value = 'idle';
         completionMessage = null;
+        toast.error(getErrorMessage(err, 'Lost connection to bridge'));
         return;
       }
     }

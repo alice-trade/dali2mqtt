@@ -23,6 +23,7 @@ const busOp = useBusOperation();
 const devices = ref<DaliDevice[]>([]);
 const deviceNames = ref<DeviceNames>({});
 const loading = ref(true);
+const loadError = ref('');
 const tab = ref<'groups' | 'scenes'>('groups');
 const childDirty = ref(false);
 let unsubBus: (() => void) | null = null;
@@ -55,8 +56,11 @@ const loadDevices = async (silent = false) => {
     const [devRes, namesRes] = await Promise.all([api.getDaliDevices(), api.getDaliNames()]);
     devices.value = [...devRes.data].sort((a, b) => a.short_address - b.short_address);
     deviceNames.value = namesRes.data || {};
+    loadError.value = '';
   } catch (err) {
-    toast.error(getErrorMessage(err, 'Failed to load devices'));
+    const msg = getErrorMessage(err, 'Failed to load devices');
+    loadError.value = msg;
+    if (!silent) toast.error(msg);
   } finally {
     loading.value = false;
   }
@@ -80,16 +84,20 @@ onUnmounted(() => {
       <div class="segmented" role="tablist">
         <button
             type="button"
+            role="tab"
             class="segmented-btn"
             :class="{ active: tab === 'groups' }"
+            :aria-selected="tab === 'groups'"
             @click="switchTab('groups')"
         >
           Groups
         </button>
         <button
             type="button"
+            role="tab"
             class="segmented-btn"
             :class="{ active: tab === 'scenes' }"
+            :aria-selected="tab === 'scenes'"
             @click="switchTab('scenes')"
         >
           Scenes
@@ -97,8 +105,20 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div v-if="loading" class="panel empty">
+    <div v-if="loadError && devices.length > 0" class="banner banner-danger">
+      <span>{{ loadError }}</span>
+      <button type="button" class="btn btn-sm" :disabled="loading" @click="loadDevices()">Retry</button>
+    </div>
+
+    <div v-if="loading && devices.length === 0" class="panel empty">
       <AppIcon name="refresh" :size="18" class="spin" />
+    </div>
+
+    <div v-else-if="loadError && devices.length === 0" class="panel panel-pad">
+      <div class="banner banner-danger">
+        <span>{{ loadError }}</span>
+        <button type="button" class="btn btn-sm" @click="loadDevices()">Retry</button>
+      </div>
     </div>
 
     <div v-else-if="gears.length === 0" class="panel empty">

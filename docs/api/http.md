@@ -104,7 +104,7 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
       "message": "Settings saved successfully."
     }
     ```
-*   **Note:** Modifying network credentials, MQTT connection parameters, Client ID, raw monitor mode, or DALI RX/TX GPIO pins automatically triggers a device reboot. Updating polling intervals or WebUI credentials applies immediately without rebooting.
+*   **Note:** Modifying network credentials, MQTT connection parameters, Home Assistant discovery, Client ID, raw monitor mode, or DALI RX/TX GPIO pins automatically triggers a device reboot. Updating polling intervals or WebUI credentials applies immediately without rebooting.
 
 ---
 

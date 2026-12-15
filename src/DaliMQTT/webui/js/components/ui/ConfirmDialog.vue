@@ -34,12 +34,14 @@ const onBackdropClick = (e: MouseEvent) => {
   <dialog
       ref="dialogRef"
       class="confirm-dialog"
+      aria-labelledby="confirm-title"
+      aria-describedby="confirm-message"
       @cancel.prevent="resolveConfirm(false)"
       @click="onBackdropClick"
   >
     <div class="confirm-body">
-      <h3>{{ state.title }}</h3>
-      <p class="secondary-text">{{ state.message }}</p>
+      <h3 id="confirm-title">{{ state.title }}</h3>
+      <p id="confirm-message" class="secondary-text">{{ state.message }}</p>
     </div>
     <div class="confirm-actions">
       <button type="button" class="btn" @click="resolveConfirm(false)">

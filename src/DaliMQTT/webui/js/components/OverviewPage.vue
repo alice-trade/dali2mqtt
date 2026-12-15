@@ -83,7 +83,9 @@ const busSummary = computed(() => {
 const issuesSummary = computed(() => {
   if (!info.value) return '';
   const parts: string[] = [];
-  if (info.value.fault_count > 0) parts.push(`${info.value.fault_count} lamp fault`);
+  if (info.value.fault_count > 0) {
+    parts.push(`${info.value.fault_count} lamp ${info.value.fault_count === 1 ? 'fault' : 'faults'}`);
+  }
   if (info.value.offline_count > 0) parts.push(`${info.value.offline_count} offline`);
   return parts.join(' · ');
 });
@@ -118,7 +120,7 @@ onMounted(() => {
   void loadInfo();
   unsubBus = busOp.onBusOperationComplete(() => void loadInfo(true));
   tickTimer = setInterval(() => {
-    if (info.value) liveUptime.value += 1;
+    if (info.value && !loadError.value) liveUptime.value += 1;
   }, 1000);
   refreshTimer = setInterval(() => {
     if (!document.hidden) void loadInfo(true);
@@ -155,6 +157,16 @@ onUnmounted(() => {
     </div>
 
     <template v-else-if="info">
+      <div v-if="loadError" class="banner banner-danger">
+        <div class="row">
+          <AppIcon name="alert" :size="15" />
+          <span>{{ loadError }}</span>
+        </div>
+        <button type="button" class="btn btn-sm" :disabled="loading" @click="loadInfo()">
+          Retry
+        </button>
+      </div>
+
       <div v-if="busFault" class="banner banner-danger">
         <div class="row">
           <AppIcon name="alert" :size="15" />
@@ -205,7 +217,10 @@ onUnmounted(() => {
             class="panel kpi-card kpi-clickable"
             @click="emit('open-devices', issuesCount > 0 ? 'issues' : 'all')"
         >
-          <span class="kpi-label">DALI Bus</span>
+          <span class="kpi-label kpi-label-row">
+            <span>DALI Bus</span>
+            <AppIcon name="chevron-right" :size="14" class="kpi-arrow" />
+          </span>
           <div class="kpi-value">
             <span class="dot" :class="busDotClass" />
             <span>{{ busStatusText }}</span>
@@ -315,6 +330,22 @@ onUnmounted(() => {
   font-size: 0.8125rem;
   font-weight: 500;
   color: var(--text-muted);
+}
+
+.kpi-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.kpi-arrow {
+  color: var(--text-muted);
+  transition: transform var(--ease), color var(--ease);
+}
+
+.kpi-clickable:hover .kpi-arrow {
+  color: var(--text);
+  transform: translateX(2px);
 }
 
 .kpi-value {

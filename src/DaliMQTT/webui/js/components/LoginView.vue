@@ -10,6 +10,7 @@ import { api, clearAuth, getErrorMessage, setAuth } from '../api';
 import { useTheme } from '../composables/useTheme';
 import type { SystemInfo } from '../types';
 import AppIcon from './ui/AppIcon.vue';
+import BrandLogo from './ui/BrandLogo.vue';
 
 const props = defineProps<{
   notice?: string;
@@ -68,6 +69,7 @@ onMounted(() => {
         type="button"
         class="btn btn-ghost btn-icon theme-corner"
         :title="isDark ? 'Light theme' : 'Dark theme'"
+        :aria-label="isDark ? 'Switch to light theme' : 'Switch to dark theme'"
         @click="toggleTheme"
     >
       <AppIcon :name="isDark ? 'sun' : 'moon'" :size="16" />
@@ -75,9 +77,7 @@ onMounted(() => {
 
     <div class="panel auth-card">
       <div class="auth-brand">
-        <span class="brand-mark">
-          <AppIcon name="bulb" :size="18" />
-        </span>
+        <BrandLogo :size="38" />
         <div>
           <h1>DALI2MQTT</h1>
           <p class="hint">Sign in to continue</p>
@@ -166,18 +166,6 @@ onMounted(() => {
   gap: 12px;
 }
 
-.brand-mark {
-  width: 36px;
-  height: 36px;
-  border-radius: var(--radius);
-  background: var(--accent-soft);
-  color: var(--accent);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
 .auth-form {
   display: flex;
   flex-direction: column;
@@ -211,6 +199,11 @@ onMounted(() => {
 
 .pass-toggle:hover {
   color: var(--text);
+}
+
+.pass-toggle:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ring);
 }
 
 .submit-btn {

@@ -14,6 +14,12 @@ import AppIcon from './ui/AppIcon.vue';
 
 const props = defineProps<{
   otaInfo?: OtaInfo;
+  hasUnsavedSettings?: boolean;
+}>();
+
+const emit = defineEmits<{
+  busy: [value: boolean];
+  'before-reload': [];
 }>();
 
 const ota = ref<OtaInfo | undefined>(props.otaInfo);
@@ -33,18 +39,24 @@ let otaPollTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reloadTimer: ReturnType<typeof setTimeout> | null = null;
 let pollGen = 0;
+let isMounted = true;
 
-watch(
-    () => props.otaInfo,
-    (val) => {
-      if (val) {
-        ota.value = val;
-        if (val.is_updating && !uploading.value) {
-          startRemoteOtaPolling();
-        }
-      }
-    },
-);
+const isBusy = computed(() => uploading.value || rebooting.value);
+
+watch(isBusy, (val) => emit('busy', val), { immediate: true });
+
+const syncOtaInfo = (val?: OtaInfo) => {
+  if (!val) return;
+  ota.value = val;
+  if (val.is_updating && !uploading.value) {
+    startRemoteOtaPolling();
+  } else if (!uploading.value && !rebooting.value && val.status === 'failed' && val.last_error && !statusText.value) {
+    statusError.value = true;
+    statusText.value = val.last_error;
+  }
+};
+
+watch(() => props.otaInfo, syncOtaInfo);
 
 const shaValid = computed(() => {
   const s = sha256.value.trim();
@@ -73,9 +85,9 @@ const computeSha256 = async (file: File) => {
   if (!window.crypto?.subtle) return;
   try {
     const buf = await file.arrayBuffer();
-    if (selectedFile.value !== file) return;
+    if (!isMounted || selectedFile.value !== file) return;
     const digest = await window.crypto.subtle.digest('SHA-256', buf);
-    if (selectedFile.value !== file) return;
+    if (!isMounted || selectedFile.value !== file) return;
     const bytes = new Uint8Array(digest);
     sha256.value = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
     shaAutoComputed.value = true;
@@ -99,23 +111,43 @@ const pickFile = (file: File | null) => {
   }
 };
 
+const acceptBinFile = (file: File | null) => {
+  if (!file) {
+    pickFile(null);
+    return;
+  }
+  if (!file.name.toLowerCase().endsWith('.bin')) {
+    pickFile(null);
+    statusError.value = true;
+    statusText.value = 'Select a .bin firmware file';
+    return;
+  }
+  pickFile(file);
+};
+
 const onFileChange = (e: Event) => {
   const input = e.target as HTMLInputElement;
-  pickFile(input.files?.[0] ?? null);
+  acceptBinFile(input.files?.[0] ?? null);
   input.value = '';
 };
 
 const onDrop = (e: DragEvent) => {
   dragOver.value = false;
-  if (uploading.value) return;
+  if (uploading.value || rebooting.value) return;
   const file = e.dataTransfer?.files?.[0] ?? null;
-  if (file) pickFile(file);
+  if (file) acceptBinFile(file);
+};
+
+const triggerReload = () => {
+  if (!isMounted) return;
+  emit('before-reload');
+  window.location.reload();
 };
 
 const waitForReconnect = () => {
   clearTimers();
   const gen = pollGen;
-  const poll = () => {
+  const poll = (delayMs: number) => {
     reconnectTimer = setTimeout(async () => {
       reconnectTimer = null;
       if (gen !== pollGen) return;
@@ -126,19 +158,19 @@ const waitForReconnect = () => {
         if (uploading.value) {
           statusText.value = 'Device is back online. Reloading…';
         }
-        reloadTimer = setTimeout(() => window.location.reload(), 800);
+        reloadTimer = setTimeout(triggerReload, 800);
       } catch (err) {
         if (gen !== pollGen) return;
         if (axios.isAxiosError(err) && err.response?.status === 401) {
           clearTimers();
-          window.location.reload();
+          triggerReload();
           return;
         }
-        poll();
+        poll(2500);
       }
-    }, 2500);
+    }, delayMs);
   };
-  poll();
+  poll(3000);
 };
 
 const startRemoteOtaPolling = () => {
@@ -196,12 +228,13 @@ const handleUpload = async () => {
   const file = selectedFile.value;
   if (!file || !shaValid.value) return;
 
+  const extra = props.hasUnsavedSettings ? ' Unsaved settings will be lost.' : '';
   const ok = await confirmDialog({
     title: 'Flash firmware',
-    message: `Flash "${file.name}" (${(file.size / 1024).toFixed(1)} KB)? The bridge will reboot automatically.`,
+    message: `Flash "${file.name}" (${(file.size / 1024).toFixed(1)} KB)? The bridge will reboot automatically.${extra}`,
     confirmText: 'Flash',
   });
-  if (!ok) return;
+  if (!ok || !isMounted) return;
 
   uploading.value = true;
   statusError.value = false;
@@ -212,15 +245,18 @@ const handleUpload = async () => {
     await api.uploadFirmware(
         file,
         (pct) => {
+          if (!isMounted) return;
           progress.value = pct;
           statusText.value = pct < 100 ? `Uploading (${pct}%)…` : 'Verifying image…';
         },
         sha256.value.trim() || undefined,
     );
+    if (!isMounted) return;
     progress.value = 100;
     statusText.value = 'Flashed. Rebooting…';
     waitForReconnect();
   } catch (err) {
+    if (!isMounted) return;
     uploading.value = false;
     statusError.value = true;
     statusText.value = getErrorMessage(err, 'Firmware upload failed');
@@ -228,32 +264,36 @@ const handleUpload = async () => {
 };
 
 const handleReboot = async () => {
+  const extra = props.hasUnsavedSettings ? ' Unsaved settings will be lost.' : '';
   const ok = await confirmDialog({
     title: 'Reboot bridge',
-    message: 'Restart the device now? Active connections will drop briefly.',
+    message: `Restart the device now? Active connections will drop briefly.${extra}`,
     confirmText: 'Reboot',
     danger: true,
   });
-  if (!ok) return;
+  if (!ok || !isMounted) return;
 
   rebooting.value = true;
   try {
     await api.reboot();
-    toast.info('Rebooting bridge…');
+    if (!isMounted) return;
     waitForReconnect();
   } catch (err) {
+    if (!isMounted) return;
     rebooting.value = false;
     toast.error(getErrorMessage(err, 'Reboot failed'));
   }
 };
 
 onMounted(() => {
-  if (ota.value?.is_updating) {
-    startRemoteOtaPolling();
-  }
+  syncOtaInfo(ota.value);
 });
 
-onUnmounted(clearTimers);
+onUnmounted(() => {
+  isMounted = false;
+  clearTimers();
+  emit('busy', false);
+});
 </script>
 
 <template>
@@ -282,29 +322,28 @@ onUnmounted(clearTimers);
         </template>
 
         <template v-else>
-          <input
-              ref="fileInput"
-              type="file"
-              accept=".bin,application/octet-stream"
-              class="sr-only"
-              @change="onFileChange"
-          />
-
-          <div
+          <label
               class="dropzone"
-              :class="{ over: dragOver }"
-              @click="fileInput?.click()"
+              :class="{ over: dragOver, disabled: rebooting }"
               @dragover.prevent="dragOver = true"
               @dragleave="dragOver = false"
               @drop.prevent="onDrop"
           >
+            <input
+                ref="fileInput"
+                type="file"
+                accept=".bin,application/octet-stream"
+                class="sr-only"
+                :disabled="rebooting"
+                @change="onFileChange"
+            />
             <AppIcon name="upload" :size="18" class="muted" />
             <span v-if="!selectedFile" class="secondary-text">Drop <code>.bin</code> firmware here or click to select</span>
-            <div v-else class="row">
+            <span v-else class="row">
               <strong class="mono">{{ selectedFile.name }}</strong>
               <span class="hint mono">{{ (selectedFile.size / 1024).toFixed(1) }} KB</span>
-            </div>
-          </div>
+            </span>
+          </label>
 
           <div v-if="selectedFile" class="field">
             <div class="row">
@@ -349,14 +388,22 @@ onUnmounted(clearTimers);
     </div>
 
     <div class="panel panel-pad reboot-row">
-      <div>
-        <h3>Reboot</h3>
-        <span class="hint">Restart bridge firmware</span>
-      </div>
-      <button type="button" class="btn btn-danger-soft btn-sm" :disabled="uploading || rebooting" @click="handleReboot">
-        <AppIcon name="power" :size="13" />
-        <span>{{ rebooting ? 'Rebooting…' : 'Reboot' }}</span>
-      </button>
+      <template v-if="rebooting">
+        <div class="row">
+          <AppIcon name="refresh" :size="15" class="spin" />
+          <span class="secondary-text">Rebooting bridge. Waiting for reconnect…</span>
+        </div>
+      </template>
+      <template v-else>
+        <div>
+          <h3>Reboot</h3>
+          <span class="hint">Restart bridge firmware</span>
+        </div>
+        <button type="button" class="btn btn-danger-soft btn-sm" :disabled="uploading" @click="handleReboot">
+          <AppIcon name="power" :size="13" />
+          <span>Reboot</span>
+        </button>
+      </template>
     </div>
   </div>
 </template>
@@ -390,10 +437,25 @@ onUnmounted(clearTimers);
   transition: border-color var(--ease), background var(--ease);
 }
 
+.dropzone > * {
+  pointer-events: none;
+}
+
 .dropzone:hover,
 .dropzone.over {
   border-color: var(--accent);
   background: var(--accent-soft);
+}
+
+.dropzone:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--ring);
+}
+
+.dropzone.disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+  pointer-events: none;
 }
 
 .reboot-row {

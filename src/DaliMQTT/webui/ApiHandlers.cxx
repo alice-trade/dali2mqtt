@@ -216,8 +216,15 @@ esp_err_t ApiHandlers::setConfig(httpd_req_t* req) {
     auto result = ConfigJson::apply(doc, newCfg);
 
     if (!result.success) {
-        sendJsonError(req, "400 Bad Request", result.errorMessage);
+        char msgBuf[96];
+        snprintf(msgBuf, sizeof(msgBuf), "Field '%s' exceeds maximum length",
+                 (result.errorMessage && result.errorMessage[0] != '\0') ? result.errorMessage : "value");
+        sendJsonError(req, "400 Bad Request", msgBuf);
         return ESP_FAIL;
+    }
+
+    if (result.hassDiscoveryToggled) {
+        result.requiresReboot = true;
     }
 
     const esp_err_t saveErr = ctx->config.save(newCfg);
@@ -393,7 +400,9 @@ esp_err_t ApiHandlers::getDaliDevices(httpd_req_t* req) {
         if (const auto* gear = etl::get_if<ControlGear>(&dev)) {
             itemDoc["type"] = "gear";
             itemDoc["level"] = gear->currentLevel;
-            itemDoc["dt"] = gear->deviceType.value_or(0);
+            if (gear->deviceType.has_value()) {
+                itemDoc["dt"] = *gear->deviceType;
+            }
             itemDoc["lamp_failure"] = (gear->statusByte & 0x02) != 0;
             itemDoc["min"] = gear->minLevel;
             itemDoc["max"] = gear->maxLevel;

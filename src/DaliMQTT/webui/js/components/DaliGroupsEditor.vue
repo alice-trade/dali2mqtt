@@ -30,6 +30,8 @@ const mode = ref<'group' | 'device'>('group');
 const selectedGroup = ref(0);
 const search = ref('');
 const loading = ref(true);
+const loaded = ref(false);
+const loadError = ref('');
 const saving = ref(false);
 
 const matrix = ref<GroupMatrix>({});
@@ -39,7 +41,7 @@ let latestAssignments: GroupAssignments = {};
 const groupLevels = reactive<Record<number, number>>({});
 const lastSentGroupLevels: Record<number, number> = {};
 const groupBusy = ref(false);
-let groupSliderTimer: ReturnType<typeof setTimeout> | null = null;
+const groupSliderTimers = new Map<number, ReturnType<typeof setTimeout>>();
 let unsubBus: (() => void) | null = null;
 
 const cloneMatrix = (src: GroupMatrix): GroupMatrix => {
@@ -115,8 +117,12 @@ const loadGroups = async (silent = false) => {
     const built = buildMatrix(props.gears, latestAssignments);
     matrix.value = built;
     pristine.value = cloneMatrix(built);
+    loaded.value = true;
+    loadError.value = '';
   } catch (err) {
-    toast.error(getErrorMessage(err, 'Failed to load groups'));
+    const msg = getErrorMessage(err, 'Failed to load groups');
+    loadError.value = msg;
+    if (!silent) toast.error(msg);
   } finally {
     loading.value = false;
   }
@@ -125,6 +131,7 @@ const loadGroups = async (silent = false) => {
 watch(
     () => props.gears,
     (list) => {
+      if (!loaded.value) return;
       for (const d of list) {
         if (!matrix.value[d.long_address]) {
           const bits = Array<boolean>(16).fill(false);
@@ -160,20 +167,41 @@ const handleSave = async () => {
   if (!isDirty.value || busOp.busy.value) return;
   saving.value = true;
 
-  const diffPayload: GroupAssignments = {};
+  const batches: GroupAssignments[] = [];
+  let currentBatch: GroupAssignments = {};
+  let currentSize = 2;
+
   for (const addr of changedAddrs.value) {
     const groups: number[] = [];
     const bits = matrix.value[addr] || [];
     for (let i = 0; i < 16; i++) {
       if (bits[i]) groups.push(i);
     }
-    diffPayload[addr] = groups;
+    const entrySize = addr.length + 4 + JSON.stringify(groups).length + 1;
+    if (Object.keys(currentBatch).length > 0 && currentSize + entrySize > 1800) {
+      batches.push(currentBatch);
+      currentBatch = {};
+      currentSize = 2;
+    }
+    currentBatch[addr] = groups;
+    currentSize += entrySize;
+  }
+  if (Object.keys(currentBatch).length > 0) {
+    batches.push(currentBatch);
   }
 
   try {
-    await api.saveDaliGroups(diffPayload);
-    Object.assign(latestAssignments, diffPayload);
-    pristine.value = cloneMatrix(matrix.value);
+    for (const batch of batches) {
+      await api.saveDaliGroups(batch);
+      for (const [addr, groups] of Object.entries(batch)) {
+        latestAssignments[addr] = groups;
+        const savedBits = Array<boolean>(16).fill(false);
+        for (const id of groups) {
+          if (id >= 0 && id < 16) savedBits[id] = true;
+        }
+        pristine.value[addr] = savedBits;
+      }
+    }
     toast.success('Groups saved');
   } catch (err) {
     toast.error(getErrorMessage(err, 'Failed to save groups'));
@@ -182,18 +210,39 @@ const handleSave = async () => {
   }
 };
 
-const currentGroupLevel = computed(() => groupLevels[selectedGroup.value] ?? 0);
+const selectedGroupDirty = computed(() =>
+    props.gears.some(
+        (d) =>
+            Boolean(matrix.value[d.long_address]?.[selectedGroup.value]) !==
+            Boolean(pristine.value[d.long_address]?.[selectedGroup.value]),
+    ),
+);
 
-const cancelGroupSliderTimer = () => {
-  if (groupSliderTimer) {
-    clearTimeout(groupSliderTimer);
-    groupSliderTimer = null;
+const groupTestDisabled = computed(
+    () => groupBusy.value || busOp.busy.value || saving.value || selectedGroupDirty.value,
+);
+
+const currentGroupLevel = computed<number | null>(() =>
+    selectedGroup.value in groupLevels ? groupLevels[selectedGroup.value] : null,
+);
+
+const cancelGroupSliderTimer = (gid: number) => {
+  const timer = groupSliderTimers.get(gid);
+  if (timer) {
+    clearTimeout(timer);
+    groupSliderTimers.delete(gid);
   }
 };
 
+const clearAllGroupSliderTimers = () => {
+  for (const timer of groupSliderTimers.values()) clearTimeout(timer);
+  groupSliderTimers.clear();
+};
+
 const setGroupState = async (state: 'ON' | 'OFF') => {
+  if (groupTestDisabled.value) return;
   const gid = selectedGroup.value;
-  cancelGroupSliderTimer();
+  cancelGroupSliderTimer(gid);
   delete lastSentGroupLevels[gid];
   groupBusy.value = true;
   try {
@@ -217,8 +266,8 @@ const sendGroupLevel = async (gid: number, level: number) => {
   } catch (err) {
     if (lastSentGroupLevels[gid] === level) {
       delete lastSentGroupLevels[gid];
+      toast.error(getErrorMessage(err, 'Group command failed'));
     }
-    toast.error(getErrorMessage(err, 'Group command failed'));
   }
 };
 
@@ -226,20 +275,22 @@ const onGroupSliderInput = (e: Event) => {
   const gid = selectedGroup.value;
   const val = Number((e.target as HTMLInputElement).value);
   groupLevels[gid] = val;
-  if (groupSliderTimer) clearTimeout(groupSliderTimer);
-  groupSliderTimer = setTimeout(() => {
-    groupSliderTimer = null;
-    void sendGroupLevel(gid, val);
-  }, 180);
+  cancelGroupSliderTimer(gid);
+  groupSliderTimers.set(
+      gid,
+      setTimeout(() => {
+        groupSliderTimers.delete(gid);
+        void sendGroupLevel(gid, val);
+      }, 180),
+  );
 };
 
 const onGroupSliderChange = (e: Event) => {
   const gid = selectedGroup.value;
   const val = Number((e.target as HTMLInputElement).value);
-  const hadPending = Boolean(groupSliderTimer);
-  if (groupSliderTimer) {
-    clearTimeout(groupSliderTimer);
-    groupSliderTimer = null;
+  const hadPending = groupSliderTimers.has(gid);
+  if (hadPending) {
+    cancelGroupSliderTimer(gid);
   }
   if (!hadPending && lastSentGroupLevels[gid] === val) return;
   groupLevels[gid] = val;
@@ -255,7 +306,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (unsubBus) unsubBus();
-  cancelGroupSliderTimer();
+  clearAllGroupSliderTimers();
   emit('dirty', false);
 });
 </script>
@@ -283,8 +334,20 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <div v-if="loading" class="panel empty">
+    <div v-if="loadError && loaded" class="banner banner-danger">
+      <span>{{ loadError }}</span>
+      <button type="button" class="btn btn-sm" :disabled="loading" @click="loadGroups()">Retry</button>
+    </div>
+
+    <div v-if="loading && !loaded" class="panel empty">
       <AppIcon name="refresh" :size="18" class="spin" />
+    </div>
+
+    <div v-else-if="loadError && !loaded" class="panel panel-pad">
+      <div class="banner banner-danger">
+        <span>{{ loadError }}</span>
+        <button type="button" class="btn btn-sm" @click="loadGroups()">Retry</button>
+      </div>
     </div>
 
     <div v-else-if="mode === 'group'" class="by-group-layout">
@@ -310,10 +373,17 @@ onUnmounted(() => {
           </div>
 
           <div class="group-test">
-            <button type="button" class="btn btn-sm" :disabled="groupBusy" @click="setGroupState('OFF')">
+            <span v-if="selectedGroupDirty" class="hint">Save to test</span>
+            <button type="button" class="btn btn-sm" :disabled="groupTestDisabled" @click="setGroupState('OFF')">
               OFF
             </button>
-            <button type="button" class="btn btn-primary btn-sm" :disabled="groupBusy" @click="setGroupState('ON')">
+            <button
+                type="button"
+                class="btn btn-sm"
+                :class="currentGroupLevel !== null && currentGroupLevel > 0 ? 'btn-primary' : ''"
+                :disabled="groupTestDisabled"
+                @click="setGroupState('ON')"
+            >
               ON
             </button>
             <div class="group-slider">
@@ -323,13 +393,14 @@ onUnmounted(() => {
                   min="0"
                   max="254"
                   step="1"
-                  :value="currentGroupLevel"
-                  :disabled="groupBusy"
+                  :value="currentGroupLevel ?? 0"
+                  :style="{ '--pct': `${((currentGroupLevel ?? 0) / 254) * 100}%` }"
+                  :disabled="groupTestDisabled"
                   :aria-label="`Group ${selectedGroup} brightness`"
                   @input="onGroupSliderInput"
                   @change="onGroupSliderChange"
               />
-              <span class="level-val mono">{{ currentGroupLevel }}</span>
+              <span class="level-val mono">{{ currentGroupLevel === null ? '—' : currentGroupLevel }}</span>
             </div>
           </div>
         </div>
@@ -346,6 +417,7 @@ onUnmounted(() => {
               v-model="matrix[d.long_address][selectedGroup]"
               type="checkbox"
               class="member-check"
+              :disabled="saving || busOp.busy.value"
           />
           <div class="member-info">
             <span class="member-name">{{ deviceLabel(d) }}</span>
@@ -369,12 +441,13 @@ onUnmounted(() => {
               v-for="gid in GROUP_IDS"
               :key="gid"
               class="chip mono"
-              :class="{ active: matrix[d.long_address][gid] }"
+              :class="{ active: matrix[d.long_address][gid], disabled: saving || busOp.busy.value }"
           >
             <input
                 v-model="matrix[d.long_address][gid]"
                 type="checkbox"
                 class="sr-only"
+                :disabled="saving || busOp.busy.value"
                 :aria-label="`${deviceLabel(d)} Group ${gid}`"
             />
             <span>{{ gid }}</span>
@@ -474,7 +547,12 @@ onUnmounted(() => {
 .group-pill.active {
   background: var(--accent-soft);
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-text);
+}
+
+.group-pill:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ring);
 }
 
 .pill-count {
@@ -538,6 +616,9 @@ onUnmounted(() => {
 
 .member-name {
   font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .matrix-row {
@@ -551,13 +632,16 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 160px;
+  min-width: 0;
+  flex: 1 1 160px;
+  overflow: hidden;
 }
 
 .chip-grid {
   display: grid;
   grid-template-columns: repeat(16, 32px);
   gap: 4px;
+  flex-shrink: 0;
 }
 
 .chip {
@@ -589,6 +673,11 @@ onUnmounted(() => {
 
 .chip:focus-within {
   box-shadow: 0 0 0 3px var(--ring);
+}
+
+.chip.disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .save-dock {
@@ -643,7 +732,7 @@ onUnmounted(() => {
   }
 
   .save-dock {
-    bottom: calc(var(--bottom-nav-h) + 10px);
+    bottom: calc(var(--bottom-nav-h) + env(safe-area-inset-bottom) + 10px);
   }
 }
 </style>

@@ -11,14 +11,15 @@ const { toasts, dismiss } = useToast();
 </script>
 
 <template>
-  <div class="toast-host" aria-live="polite" aria-atomic="false">
+  <div class="toast-host">
     <TransitionGroup name="toast">
       <div
           v-for="item in toasts"
           :key="item.id"
           class="toast"
           :class="`toast-${item.tone}`"
-          role="status"
+          :role="item.tone === 'error' ? 'alert' : 'status'"
+          :aria-live="item.tone === 'error' ? 'assertive' : 'polite'"
       >
         <span class="dot" :class="item.tone === 'success' ? 'dot-ok' : item.tone === 'error' ? 'dot-danger' : 'dot-accent'" />
         <span class="toast-msg">{{ item.message }}</span>
@@ -33,8 +34,8 @@ const { toasts, dismiss } = useToast();
 <style scoped>
 .toast-host {
   position: fixed;
+  top: calc(var(--header-h) + 12px);
   right: 16px;
-  bottom: 16px;
   z-index: 60;
   display: flex;
   flex-direction: column;
@@ -49,7 +50,6 @@ const { toasts, dismiss } = useToast();
     right: 12px;
     left: 12px;
     width: auto;
-    bottom: calc(var(--bottom-nav-h) + 12px);
   }
 }
 
@@ -86,6 +86,11 @@ const { toasts, dismiss } = useToast();
   color: var(--text);
 }
 
+.toast-close:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--ring);
+}
+
 .toast-enter-active,
 .toast-leave-active {
   transition: opacity 160ms ease, transform 160ms ease;
@@ -94,6 +99,6 @@ const { toasts, dismiss } = useToast();
 .toast-enter-from,
 .toast-leave-to {
   opacity: 0;
-  transform: translateY(8px);
+  transform: translateY(-8px);
 }
 </style>
