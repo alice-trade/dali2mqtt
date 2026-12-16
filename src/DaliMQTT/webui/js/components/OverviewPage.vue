@@ -231,7 +231,6 @@ onUnmounted(() => {
         <div class="panel kpi-card">
           <span class="kpi-label">System</span>
           <div class="kpi-value mono">v{{ info.version }}</div>
-          <span class="kpi-sub mono">{{ formatUptime(liveUptime) }} · {{ freeHeapKb }}</span>
         </div>
       </div>
 
@@ -271,6 +270,40 @@ onUnmounted(() => {
           <div class="meta-item">
             <dt>DALI Task</dt>
             <dd>{{ info.dali_status }}</dd>
+          </div>
+        </dl>
+        <dl v-if="info.bus_stats" class="meta-grid meta-grid-sep">
+          <div class="meta-item">
+            <dt>DALI TX Frames</dt>
+            <dd class="mono">{{ info.bus_stats.tx_frames }}</dd>
+          </div>
+          <div class="meta-item">
+            <dt>DALI RX Frames</dt>
+            <dd class="mono">{{ info.bus_stats.rx_frames }}</dd>
+          </div>
+          <div class="meta-item">
+            <dt>Collisions</dt>
+            <dd class="mono" :class="{ 'val-warn': info.bus_stats.collisions > 50 }">
+              {{ info.bus_stats.collisions }}
+            </dd>
+          </div>
+          <div class="meta-item">
+            <dt>TX Retries</dt>
+            <dd class="mono" :class="{ 'val-warn': info.bus_stats.tx_retries > 25 }">
+              {{ info.bus_stats.tx_retries }}
+            </dd>
+          </div>
+          <div class="meta-item">
+            <dt>Noise Errors</dt>
+            <dd class="mono" :class="{ 'val-warn': info.bus_stats.noise_corrupted > 25 }">
+              {{ info.bus_stats.noise_corrupted }}
+            </dd>
+          </div>
+          <div class="meta-item">
+            <dt>TX Timeouts</dt>
+            <dd class="mono" :class="{ 'val-danger': info.bus_stats.timeouts > 5 }">
+              {{ info.bus_stats.timeouts }}
+            </dd>
           </div>
         </dl>
       </details>
@@ -394,5 +427,17 @@ onUnmounted(() => {
   margin: 0;
   font-size: 0.875rem;
   color: var(--text);
+}
+
+.meta-grid-sep {
+  border-top: 1px solid var(--border);
+}
+
+.meta-item dd.val-warn {
+  color: var(--warn);
+}
+
+.meta-item dd.val-danger {
+  color: var(--danger-text);
 }
 </style>

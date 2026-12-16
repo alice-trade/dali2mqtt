@@ -41,7 +41,7 @@ const TAB_FIELDS: Record<SettingsTab, string[]> = {
   network: ['wifi_ssid', 'wifi_password', 'http_domain'],
   mqtt: ['mqtt_uri', 'mqtt_user', 'mqtt_pass', 'mqtt_base_topic', 'client_id', 'mqtt_ca_cert', 'hass_discovery_prefix'],
   dali: ['rx_pin', 'tx_pin', 'poll'],
-  system: ['http_user', 'http_pass', 'syslog_server'],
+  system: ['http_user', 'http_pass', 'syslog_server', 'telemetry_interval_sec'],
 };
 
 const activeTab = ref<SettingsTab>('network');
@@ -81,6 +81,7 @@ const emptyConfig = (): ConfigData => ({
   syslog_server: '',
   syslog_enabled: false,
   dali_poll_interval_ms: 300000,
+  telemetry_interval_sec: 60,
   buses: [{enabled: true, rx_pin: -1, tx_pin: -1}],
   hass_discovery_enabled: false,
   hass_discovery_prefix: 'homeassistant',
@@ -116,6 +117,7 @@ const willReboot = computed(() => {
       (norm(c.http_domain) || 'dalimqtt') !== (norm(p.http_domain) || 'dalimqtt') ||
       norm(c.syslog_server) !== norm(p.syslog_server) ||
       Boolean(c.syslog_enabled) !== Boolean(p.syslog_enabled) ||
+      (c.telemetry_interval_sec ?? 60) !== (p.telemetry_interval_sec ?? 60) ||
       Boolean(c.hass_discovery_enabled) !== Boolean(p.hass_discovery_enabled) ||
       (norm(c.hass_discovery_prefix) || 'homeassistant') !== (norm(p.hass_discovery_prefix) || 'homeassistant') ||
       Boolean(c.raw_monitor_enabled) !== Boolean(p.raw_monitor_enabled)
@@ -250,6 +252,15 @@ const validate = (): boolean => {
     setErr('syslog_server', 'Required');
   } else {
     setErr('syslog_server', checkMaxBytes(syslogSrv, FIELD_LIMITS.syslog_server));
+  }
+
+  const telemSec = config.value.telemetry_interval_sec;
+  if (
+      typeof telemSec !== 'number' ||
+      !Number.isInteger(telemSec) ||
+      (telemSec !== 0 && (telemSec < 10 || telemSec > 86400))
+  ) {
+    setErr('telemetry_interval_sec', '0 or 10–86400 s');
   }
 
   const firstErrorTab = TABS.find((t) => tabHasError(t.id))?.id ?? null;
@@ -750,6 +761,25 @@ onUnmounted(() => {
               />
               <span v-if="errors.syslog_server" class="error-text">{{ errors.syslog_server }}</span>
               <span class="hint">UDP 514 (RFC 5424)</span>
+            </div>
+
+            <div class="divider"/>
+
+            <div class="field">
+              <label class="label" for="cfg-telem">Telemetry Interval (seconds)</label>
+              <input
+                  id="cfg-telem"
+                  v-model.number="config.telemetry_interval_sec"
+                  type="number"
+                  min="0"
+                  max="86400"
+                  step="1"
+                  class="input mono"
+                  :class="{ invalid: errors.telemetry_interval_sec }"
+                  @input="clearError('telemetry_interval_sec')"
+              />
+              <span v-if="errors.telemetry_interval_sec" class="error-text">{{ errors.telemetry_interval_sec }}</span>
+              <span v-else class="hint">10–86400 s, or 0 to disable</span>
             </div>
           </div>
 

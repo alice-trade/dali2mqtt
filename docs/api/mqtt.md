@@ -135,6 +135,21 @@ The bridge uses a structured topic hierarchy rooted at `{base}`. Base Topic defa
 *   **`{base}/system/fault`** (Retain: `true`, QoS 1): Physical DALI bus health status:
     *   `{"bus_fault": "none"}`
     *   `{"bus_fault": "short_circuit_or_no_power"}` (triggered if the DALI line is stuck low/active for > 500 ms).
+*   **`{base}/system/stats`** (Retain: `false`, QoS 0): Periodic bridge telemetry published every `telemetry_interval_sec`:
+    ```json
+    {
+      "uptime_seconds": 3600,
+      "free_heap": 184320,
+      "bus_stats": {
+        "tx_frames": 1240,
+        "rx_frames": 890,
+        "collisions": 0,
+        "noise_corrupted": 0,
+        "timeouts": 0,
+        "tx_retries": 0
+      }
+    }
+    ```
 *   **`{base}/version`** (Retain: `true`): Firmware version string (e.g., `0.16.0`).
 *   **`{base}/build_time`** (Retain: `true`): ISO-8601 build timestamp.
 *   **`{base}/ip_addr`** (Retain: `true`): Bridge IPv4 address (updated on connect and every telemetry interval).

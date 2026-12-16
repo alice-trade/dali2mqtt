@@ -782,15 +782,20 @@ esp_err_t DaliDeviceRegistry::refreshGroupAssignmentsFromBus() {
 
     GroupAssignments freshAssignments;
 
+    const uint8_t busId = m_bus.getBusId();
     for (uint8_t sa = 0; sa < 64; ++sa) {
+        const auto longAddrOpt = getLongAddress(DaliInternalAddr(busId, sa), false);
+        if (!longAddrOpt.has_value()) {
+            continue;
+        }
         const auto g0_7 = m_bus.queryGear(DaliAddressType::Short, sa, OpCode::QueryGroups0_7);
-        const auto g8_15 = m_bus.queryGear(DaliAddressType::Short, sa, OpCode::QueryGroups8_15);
-
-        if (g0_7.has_value() && g8_15.has_value()) {
-            const uint16_t mask = (static_cast<uint16_t>(*g8_15) << 8) | *g0_7;
-            const auto longAddrOpt = getLongAddress(DaliInternalAddr(m_bus.getBusId(), sa));
-            if (longAddrOpt.has_value()) {
-                freshAssignments[*longAddrOpt] = GroupMask(mask);
+        if (g0_7.has_value()) {
+            const auto g8_15 = m_bus.queryGear(DaliAddressType::Short, sa, OpCode::QueryGroups8_15);
+            if (g8_15.has_value()) {
+                const uint16_t mask = (static_cast<uint16_t>(*g8_15) << 8) | *g0_7;
+                if (!freshAssignments.full() || freshAssignments.contains(*longAddrOpt)) {
+                    freshAssignments[*longAddrOpt] = GroupMask(mask);
+                }
             }
         }
         vTaskDelay(pdMS_TO_TICKS(CONFIG_DALI2MQTT_DALI_POLL_DELAY_MS));

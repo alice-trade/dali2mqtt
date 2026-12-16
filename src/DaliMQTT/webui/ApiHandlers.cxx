@@ -308,6 +308,14 @@ esp_err_t ApiHandlers::getInfo(httpd_req_t* req) {
                                                                          : "Busy";
     doc["bus_health"] =
         (ctx->daliRegistry.checkBusHealth() == BusHealth::ShortCircuit) ? "short_circuit" : "ok";
+    const auto busStats = ctx->daliRegistry.getBusStats();
+    const auto busStatsObj = doc["bus_stats"].to<JsonObject>();
+    busStatsObj["tx_frames"] = busStats.txFrames;
+    busStatsObj["rx_frames"] = busStats.rxFrames;
+    busStatsObj["collisions"] = busStats.collisions;
+    busStatsObj["noise_corrupted"] = busStats.noiseCorrupted;
+    busStatsObj["timeouts"] = busStats.timeouts;
+    busStatsObj["tx_retries"] = busStats.txRetries;
     doc["gears_count"] = gearsCount;
     doc["inputs_count"] = inputsCount;
     doc["fault_count"] = faultCount;

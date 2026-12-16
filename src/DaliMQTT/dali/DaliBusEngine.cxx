@@ -149,6 +149,7 @@ void DaliBusEngine::busWorkerTaskRunner(void* arg) {
                     }
                 } else if (frame.type == DaliFrameType::Collision || frame.type == DaliFrameType::NoiseCorrupted) {
                     if (++retryCount <= 2) {
+                        m_txRetries.fetch_add(1, std::memory_order_relaxed);
                         currentBackoffUs = 15'000 + (esp_random() % 25'000);
                         ESP_LOGW(TAG, "Bus collision on TX, backing off (%d/2)...", retryCount);
                         state = EngineState::CollisionBackoff;
@@ -180,6 +181,7 @@ void DaliBusEngine::busWorkerTaskRunner(void* arg) {
         case EngineState::Transmitting: {
             constexpr int64_t MAX_TX_TIMEOUT_US = 70'000;
             if (nowUs - stateEnterTimeUs >= MAX_TX_TIMEOUT_US) {
+                m_timeouts.fetch_add(1, std::memory_order_relaxed);
                 ESP_LOGE(TAG, "TX timeout: frame was not transmitted (no echo on bus)");
                 finish(ESP_FAIL, 0);
             }
@@ -256,11 +258,13 @@ esp_err_t DaliBusEngine::executeTransaction(const TransactionRequest& request, u
 
     TransactionResponse resp{};
     esp_err_t finalErr = ESP_ERR_TIMEOUT;
+    bool gotResponse = false;
 
     while ((xTaskGetTickCount() - startTick) < WAIT_TIMEOUT) {
         TickType_t remaining = WAIT_TIMEOUT - (xTaskGetTickCount() - startTick);
         if (xQueueReceive(m_respQueue, &resp, remaining) == pdTRUE) {
             if (resp.token == currentToken) {
+                gotResponse = true;
                 finalErr = resp.err;
                 if ((resp.err == ESP_OK || resp.err == ESP_ERR_INVALID_CRC) && outResponse) {
                     *outResponse = resp.response;
@@ -273,6 +277,9 @@ esp_err_t DaliBusEngine::executeTransaction(const TransactionRequest& request, u
         } else {
             break;
         }
+    }
+    if (!gotResponse) {
+        m_timeouts.fetch_add(1, std::memory_order_relaxed);
     }
     xSemaphoreGiveRecursive(m_busMutex);
     return finalErr;

@@ -237,6 +237,8 @@ void RmtDaliTransceiver::taskRunner(void* arg) {
                     if (txErr != ESP_OK) {
                         ESP_LOGE(TAG, "RMT transmit hardware error: %s", esp_err_to_name(txErr));
                         m_txState.active = false;
+                    } else {
+                        m_txFrames.fetch_add(1, std::memory_order_relaxed);
                     }
                 }
             }

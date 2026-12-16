@@ -125,6 +125,10 @@ inline DaliOperationStatus DaliDeviceRegistry::getOperationStatus() const noexce
 inline BusHealth DaliDeviceRegistry::checkBusHealth() const noexcept {
     return m_bus.checkHealth();
 }
+
+inline DaliBusStats DaliDeviceRegistry::getBusStats() const noexcept {
+    return m_bus.getStats();
+}
 } // namespace daliMQTT
 
 #endif // DALIMQTT_DALIDEVICEREGISTRY_ICC

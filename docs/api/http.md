@@ -26,6 +26,14 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
       "net_status": "Connected",
       "dali_status": "Idle",
       "bus_health": "ok",
+      "bus_stats": {
+        "tx_frames": 1240,
+        "rx_frames": 890,
+        "collisions": 0,
+        "noise_corrupted": 0,
+        "timeouts": 0,
+        "tx_retries": 0
+      },
       "gears_count": 4,
       "inputs_count": 1,
       "fault_count": 0,

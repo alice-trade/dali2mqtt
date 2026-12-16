@@ -6,6 +6,10 @@
 
 namespace daliMQTT {
 
+constexpr uint32_t SystemScheduler::normalizeTelemetryIntervalSec(const uint32_t seconds) noexcept {
+    return (seconds == 0) ? 0U : std::clamp(seconds, Intervals::TELEMETRY_MIN_SEC, Intervals::TELEMETRY_MAX_SEC);
+}
+
 inline void SystemScheduler::setTelemetryCallback(ScheduledActionCallback cb, void* ctx,
                                                   const uint32_t intervalSec) noexcept {
     m_telemetryCb = cb;

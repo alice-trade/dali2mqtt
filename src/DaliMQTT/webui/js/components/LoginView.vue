@@ -7,7 +7,6 @@
 import { onMounted, ref } from 'vue';
 import axios from 'axios';
 import { api, clearAuth, getErrorMessage, setAuth } from '../api';
-import { useTheme } from '../composables/useTheme';
 import type { SystemInfo } from '../types';
 import AppIcon from './ui/AppIcon.vue';
 import BrandLogo from './ui/BrandLogo.vue';
@@ -19,8 +18,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   authenticated: [info: SystemInfo];
 }>();
-
-const { isDark, toggleTheme } = useTheme();
 
 const username = ref('admin');
 const password = ref('');
@@ -65,16 +62,6 @@ onMounted(() => {
 
 <template>
   <div class="auth-screen">
-    <button
-        type="button"
-        class="btn btn-ghost btn-icon theme-corner"
-        :title="isDark ? 'Light theme' : 'Dark theme'"
-        :aria-label="isDark ? 'Switch to light theme' : 'Switch to dark theme'"
-        @click="toggleTheme"
-    >
-      <AppIcon :name="isDark ? 'sun' : 'moon'" :size="16" />
-    </button>
-
     <div class="panel auth-card">
       <div class="auth-brand">
         <BrandLogo :size="38" />
@@ -143,13 +130,6 @@ onMounted(() => {
   display: grid;
   place-items: center;
   padding: 20px 16px;
-  position: relative;
-}
-
-.theme-corner {
-  position: fixed;
-  top: 12px;
-  right: 12px;
 }
 
 .auth-card {

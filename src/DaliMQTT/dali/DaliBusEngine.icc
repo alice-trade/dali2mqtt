@@ -171,6 +171,18 @@ inline bool DaliBusEngine::readMemoryBlock(const uint8_t shortAddr, const uint8_
     return BusHealth::Ok;
 }
 
+[[nodiscard]] inline DaliBusStats DaliBusEngine::getStats() const noexcept {
+    const auto phy = m_transceiver.getStats();
+    return DaliBusStats{
+        .txFrames = phy.txFrames,
+        .rxFrames = phy.rxFrames,
+        .collisions = phy.collisions,
+        .noiseCorrupted = phy.noiseCorrupted,
+        .timeouts = m_timeouts.load(std::memory_order_relaxed),
+        .txRetries = m_txRetries.load(std::memory_order_relaxed),
+    };
+}
+
 [[nodiscard]] inline uint8_t DaliBusEngine::getBusId() const noexcept {
     return m_busId;
 }

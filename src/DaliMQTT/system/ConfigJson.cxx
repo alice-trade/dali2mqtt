@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "system/ConfigJson.hxx"
-#include <algorithm>
+#include "system/SystemScheduler.hxx"
 #include <cstring>
 
 namespace daliMQTT {
@@ -143,7 +143,8 @@ ConfigApplyResult ConfigJson::apply(const JsonDocument& doc, ConfigStructure& ta
         target.daliPollIntervalMs = doc["dali_poll_interval_ms"].as<uint32_t>();
     }
     if (doc["telemetry_interval_sec"].is<uint32_t>()) {
-        const uint32_t newTelem = doc["telemetry_interval_sec"].as<uint32_t>();
+        const uint32_t newTelem =
+            SystemScheduler::normalizeTelemetryIntervalSec(doc["telemetry_interval_sec"].as<uint32_t>());
         if (target.telemetryIntervalSec != newTelem) {
             target.telemetryIntervalSec = newTelem;
             res.requiresReboot = true;

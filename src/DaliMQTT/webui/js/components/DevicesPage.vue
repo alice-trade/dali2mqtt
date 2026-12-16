@@ -408,7 +408,7 @@ onUnmounted(() => {
               Luminaires (Gear)
             </button>
             <button type="button" class="dropdown-item" role="menuitem" @click="handleCommissionInputs">
-              Input Devices (24-bit)
+              Input Devices
             </button>
           </div>
         </div>

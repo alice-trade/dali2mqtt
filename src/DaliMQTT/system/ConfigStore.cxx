@@ -4,6 +4,7 @@
 #include "system/ConfigStore.hxx"
 
 #include "network/NetworkPlatform.hxx"
+#include "system/SystemScheduler.hxx"
 #include "utils/NvsHandle.hxx"
 #include <esp_log.h>
 #include <esp_mac.h>
@@ -108,7 +109,12 @@ esp_err_t ConfigStore::load() {
             cfg->daliPollIntervalMs = pollMs;
         }
 
-        nvs_get_u32(nvs.get(), "telem_sec", &cfg->telemetryIntervalSec);
+        uint32_t telemSec = 0;
+        if (nvs_get_u32(nvs.get(), "telem_sec", &telemSec) == ESP_OK) {
+            cfg->telemetryIntervalSec = SystemScheduler::normalizeTelemetryIntervalSec(telemSec);
+        }
+        if (nvs_get_u8(nvs.get(), "b0_en", &flagU8) == ESP_OK)
+            cfg->buses[0].enabled = (flagU8 == 1);
         nvs_get_i8(nvs.get(), "b0_rx", &cfg->buses[0].rxPin);
         nvs_get_i8(nvs.get(), "b0_tx", &cfg->buses[0].txPin);
     }
@@ -156,15 +162,18 @@ esp_err_t ConfigStore::save(const ConfigStructure& newConfig) {
     nvs_set_u8(nvs.get(), "syslog_en", newConfig.syslogEnabled ? 1 : 0);
     nvs_set_u8(nvs.get(), "raw_mon", newConfig.rawMonitorEnabled ? 1 : 0);
 
+    const uint32_t normTelemSec = SystemScheduler::normalizeTelemetryIntervalSec(newConfig.telemetryIntervalSec);
     nvs_set_u32(nvs.get(), "dali_poll", newConfig.daliPollIntervalMs);
-    nvs_set_u32(nvs.get(), "telem_sec", newConfig.telemetryIntervalSec);
+    nvs_set_u32(nvs.get(), "telem_sec", normTelemSec);
 
+    nvs_set_u8(nvs.get(), "b0_en", newConfig.buses[0].enabled ? 1 : 0);
     nvs_set_i8(nvs.get(), "b0_rx", newConfig.buses[0].rxPin);
     nvs_set_i8(nvs.get(), "b0_tx", newConfig.buses[0].txPin);
 
     const esp_err_t err = nvs_commit(nvs.get());
     if (err == ESP_OK) {
         const auto updated = std::make_shared<ConfigStructure>(newConfig);
+        updated->telemetryIntervalSec = normTelemSec;
         updated->configuredFlag = isComplete;
         m_config = updated;
         ESP_LOGI(TAG, "Configuration successfully saved to NVS");

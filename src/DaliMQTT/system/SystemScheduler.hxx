@@ -4,6 +4,7 @@
 #ifndef DALIMQTT_SYSTEMSCHEDULER_HXX
 #define DALIMQTT_SYSTEMSCHEDULER_HXX
 
+#include <algorithm>
 #include <cstdint>
 #include <esp_timer.h>
 
@@ -15,9 +16,13 @@ class SystemScheduler {
   public:
     struct Intervals {
         static constexpr uint32_t BUS_HEALTH_CHECK_SEC = 300;
+        static constexpr uint32_t TELEMETRY_MIN_SEC = 10;
+        static constexpr uint32_t TELEMETRY_MAX_SEC = 86400;
     };
 
     SystemScheduler() = default;
+
+    [[nodiscard]] static constexpr uint32_t normalizeTelemetryIntervalSec(uint32_t seconds) noexcept;
 
     void tick(int64_t nowSec);
 

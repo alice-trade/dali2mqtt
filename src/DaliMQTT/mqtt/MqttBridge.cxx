@@ -11,6 +11,8 @@
 #include <ArduinoJson.h>
 #include <charconv>
 #include <esp_log.h>
+#include <esp_system.h>
+#include <esp_timer.h>
 #include <memory>
 #include <new>
 
@@ -1036,6 +1038,22 @@ void MqttBridge::publishTelemetry() const {
 
     snprintf(topic, sizeof(topic), "%s/ip_addr", m_baseTopic.c_str());
     m_mqtt.publish(topic, m_network.getIpAddress().c_str(), 0, true);
+
+    const auto busStats = m_daliBus.getStats();
+    const int64_t nowUs = esp_timer_get_time();
+    const unsigned long long uptimeSec = (nowUs > 0) ? static_cast<unsigned long long>(nowUs / 1'000'000) : 0ULL;
+
+    char payload[256];
+    snprintf(
+        payload, sizeof(payload),
+        R"({"uptime_seconds":%llu,"free_heap":%lu,"bus_stats":{"tx_frames":%lu,"rx_frames":%lu,"collisions":%lu,"noise_corrupted":%lu,"timeouts":%lu,"tx_retries":%lu}})",
+        uptimeSec, static_cast<unsigned long>(esp_get_free_heap_size()), static_cast<unsigned long>(busStats.txFrames),
+        static_cast<unsigned long>(busStats.rxFrames), static_cast<unsigned long>(busStats.collisions),
+        static_cast<unsigned long>(busStats.noiseCorrupted), static_cast<unsigned long>(busStats.timeouts),
+        static_cast<unsigned long>(busStats.txRetries));
+
+    snprintf(topic, sizeof(topic), "%s/system/stats", m_baseTopic.c_str());
+    m_mqtt.publish(topic, payload, 0, false);
 }
 
 void MqttBridge::handleConfigGetCommand() const {

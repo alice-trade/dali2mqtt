@@ -7,7 +7,6 @@
 import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import axios from 'axios';
 import { api, clearAuth, getErrorMessage, setAuth } from '../api';
-import { useTheme } from '../composables/useTheme';
 import { toast } from '../composables/useToast';
 import type { ConfigData } from '../types';
 import {
@@ -29,8 +28,6 @@ const emit = defineEmits<{
   logout: [notice?: string];
   completed: [];
 }>();
-
-const { isDark, toggleTheme } = useTheme();
 
 const isEthernet = computed(() => props.networkType === 'Ethernet');
 const step = ref<1 | 2>(isEthernet.value ? 2 : 1);
@@ -289,26 +286,15 @@ onUnmounted(() => {
         <strong>DALI2MQTT</strong>
         <span class="badge">Setup</span>
       </div>
-      <div class="row">
-        <button
-            type="button"
-            class="btn btn-ghost btn-icon btn-sm"
-            :title="isDark ? 'Light theme' : 'Dark theme'"
-            :aria-label="isDark ? 'Switch to light theme' : 'Switch to dark theme'"
-            @click="toggleTheme"
-        >
-          <AppIcon :name="isDark ? 'sun' : 'moon'" :size="15" />
-        </button>
-        <button
-            type="button"
-            class="btn btn-ghost btn-icon btn-sm"
-            title="Sign out"
-            aria-label="Sign out"
-            @click="emit('logout')"
-        >
-          <AppIcon name="logout" :size="15" />
-        </button>
-      </div>
+      <button
+          type="button"
+          class="btn btn-ghost btn-icon btn-sm"
+          title="Sign out"
+          aria-label="Sign out"
+          @click="emit('logout')"
+      >
+        <AppIcon name="logout" :size="15" />
+      </button>
     </header>
 
     <main class="setup-main">

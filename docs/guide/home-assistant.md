@@ -25,6 +25,8 @@ When the bridge connects to the MQTT broker, it publishes discovery configuratio
     *   If any luminaire assigned to a group supports DT8 Tunable White or RGB/RGBW, the group entity automatically exposes `color_temp` and/or `rgb` (`rgbw` when 4+ RGBWAF channels are present) controls.
 4.  **Scenes (`select`):**
     *   A `DALI Bus 0 Scenes` select entity allows recalling DALI Scenes (`Scene 0` – `Scene 15`).
+5.  **DALI Bus Fault (`binary_sensor`):**
+    *   A diagnostic `DALI Bus Fault` entity (`device_class: "problem"`) attached to the bridge device that turns `ON` when `{base}/system/fault` reports a short circuit or loss of bus power.
 
 ## Forcing Re-Discovery
 

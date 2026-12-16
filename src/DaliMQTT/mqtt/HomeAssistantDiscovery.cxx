@@ -42,6 +42,8 @@ void HomeAssistantDiscovery::publishAll(const ConfigStructure& config) const {
         }
     }
 
+    publishBusFaultSensor(config);
+
     for (uint8_t b = 0; b < DaliDeviceRegistry::BusCount; ++b) {
         for (uint8_t g = 0; g < 16; ++g) {
             publishGroup(b, g, config);
@@ -239,6 +241,41 @@ void HomeAssistantDiscovery::publishSceneSelector(const uint8_t busId, const Con
     }
 
     doc["device"]["identifiers"].add(config.clientId.c_str());
+
+    std::lock_guard<std::mutex> lock(m_bufMutex);
+    serializeJson(doc, m_payloadBuf, sizeof(m_payloadBuf));
+    m_mqtt.publish(discTopic, m_payloadBuf, 1, true);
+}
+
+void HomeAssistantDiscovery::publishBusFaultSensor(const ConfigStructure& config) const {
+    char uniqueId[64];
+    snprintf(uniqueId, sizeof(uniqueId), "dali_%s_bus_fault", config.clientId.c_str());
+
+    char discTopic[128];
+    snprintf(discTopic, sizeof(discTopic), "%s/binary_sensor/%s/config", config.hassDiscoveryPrefix.c_str(), uniqueId);
+
+    char stateTopic[128], avTopic[128];
+    snprintf(stateTopic, sizeof(stateTopic), "%s/system/fault", config.mqttBaseTopic.c_str());
+    snprintf(avTopic, sizeof(avTopic), "%s%s", config.mqttBaseTopic.c_str(), CONFIG_DALI2MQTT_MQTT_AVAILABILITY_TOPIC);
+
+    JsonDocument doc;
+    doc["name"] = "DALI Bus Fault";
+    doc["unique_id"] = uniqueId;
+    doc["device_class"] = "problem";
+    doc["entity_category"] = "diagnostic";
+    doc["state_topic"] = stateTopic;
+    doc["value_template"] = "{{ 'ON' if value_json.get('bus_fault', 'none') != 'none' else 'OFF' }}";
+    doc["payload_on"] = "ON";
+    doc["payload_off"] = "OFF";
+    doc["availability_topic"] = avTopic;
+    doc["payload_available"] = CONFIG_DALI2MQTT_MQTT_PAYLOAD_ONLINE;
+    doc["payload_not_available"] = CONFIG_DALI2MQTT_MQTT_PAYLOAD_OFFLINE;
+
+    const auto devObj = doc["device"].to<JsonObject>();
+    devObj["identifiers"].add(config.clientId.c_str());
+    devObj["name"] = config.clientId.c_str();
+    devObj["model"] = "ESP32 DALI Gateway";
+    devObj["sw_version"] = DALIMQTT_VERSION;
 
     std::lock_guard<std::mutex> lock(m_bufMutex);
     serializeJson(doc, m_payloadBuf, sizeof(m_payloadBuf));

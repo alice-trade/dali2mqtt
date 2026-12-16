@@ -18,6 +18,15 @@ export interface OtaInfo {
   last_error?: string;
 }
 
+export interface BusStats {
+  tx_frames: number;
+  rx_frames: number;
+  collisions: number;
+  noise_corrupted: number;
+  timeouts: number;
+  tx_retries: number;
+}
+
 export interface SystemInfo {
   version: string;
   chip_model: string;
@@ -31,6 +40,7 @@ export interface SystemInfo {
   net_status: 'Connected' | 'Disconnected' | string;
   dali_status: 'Idle' | 'Scanning' | 'Initializing' | 'Busy' | string;
   bus_health: BusHealth;
+  bus_stats?: BusStats;
   gears_count: number;
   inputs_count: number;
   fault_count: number;

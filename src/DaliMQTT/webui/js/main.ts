@@ -6,8 +6,6 @@
 import { createApp } from 'vue'
 import './styles/tokens.css'
 import './styles/base.css'
-import { initTheme } from './composables/useTheme'
 import App from './App.vue'
 
-initTheme()
 createApp(App).mount('#app')

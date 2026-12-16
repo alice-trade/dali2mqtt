@@ -44,7 +44,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set_property(CACHE CMAKE_BUILD_TYPE PROPERTY STRINGS Debug Release RelWithDebInfo MinSizeRel)
 endif()
 
-message("DALI-2-MQTT v${PROJVER} (${PROJBRANCH})")
+message("DALI-to-MQTT v${PROJVER} (${PROJBRANCH})")
 set(targets "esp32s3" "esp32c6" "esp32s2" "esp32")
 
 option(IGNORE_PLATFORM_REQS "Ignore platform checks" OFF)

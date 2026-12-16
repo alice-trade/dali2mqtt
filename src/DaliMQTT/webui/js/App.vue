@@ -9,7 +9,6 @@ import axios from 'axios';
 import { api, clearAuth, getErrorMessage, onUnauthorized, setAuthToken } from './api';
 import { resetBusOperation, useBusOperation } from './composables/useBusOperation';
 import { confirmDialog } from './composables/useConfirm';
-import { useTheme } from './composables/useTheme';
 import type { AppRoute, SystemInfo } from './types';
 import AppIcon, { type IconName } from './components/ui/AppIcon.vue';
 import BrandLogo from './components/ui/BrandLogo.vue';
@@ -31,7 +30,6 @@ const NAV_ITEMS: { id: AppRoute; label: string; shortLabel: string; icon: IconNa
 
 const VALID_ROUTES = new Set<string>(NAV_ITEMS.map((i) => i.id));
 
-const { isDark, toggleTheme } = useTheme();
 const busOp = useBusOperation();
 
 const authChecking = ref(true);
@@ -285,8 +283,8 @@ onUnmounted(() => {
     <header class="topbar">
       <div class="container topbar-inner">
         <a href="#overview" class="brand" @click.prevent="navigate('overview')">
-          <BrandLogo :size="30" />
-          <span class="brand-name" :class="{ 'hide-xs': busOp.busy.value }">DALI Bridge</span>
+          <BrandLogo :size="25" />
+          <span class="brand-name" :class="{ 'hide-xs': busOp.busy.value }">DALI2MQTT</span>
         </a>
 
         <nav class="top-nav" aria-label="Primary">
@@ -317,16 +315,6 @@ onUnmounted(() => {
             <span class="dot" :class="mqttConnected ? 'dot-ok' : 'dot-danger'" />
             <span class="mqtt-label">MQTT</span>
           </span>
-
-          <button
-              type="button"
-              class="btn btn-ghost btn-icon btn-sm"
-              :title="isDark ? 'Light theme' : 'Dark theme'"
-              :aria-label="isDark ? 'Switch to light theme' : 'Switch to dark theme'"
-              @click="toggleTheme"
-          >
-            <AppIcon :name="isDark ? 'sun' : 'moon'" :size="15" />
-          </button>
 
           <button
               type="button"

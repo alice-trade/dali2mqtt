@@ -125,7 +125,7 @@ Once the device connects to your network, you can manage the bus from the Web UI
 1.  **Overview Tab**: View Network, MQTT, DALI bus health/device counts, faults, and system metrics.
 2.  **Devices Tab**:
     *   **Scan**: Scans all 64 short addresses for already addressed luminaires and 24-bit input devices without altering addresses.
-    *   **Commission**: Assigns free short addresses (`0`–`63`) to unaddressed **Luminaires (Gear)** or **Input Devices (24-bit)**.
+    *   **Commission**: Assigns free short addresses (`0`–`63`) to unaddressed **Luminaires (Gear)** or **Input Devices**.
     *   **Control & Naming**: Filter/search devices, rename inline (used in Home Assistant Discovery), blink to identify, toggle ON/OFF, dim (`0`–`254`), and inspect GTIN / min / max / failure levels.
 3.  **Groups & Scenes Tab**:
     *   **Groups**: Edit memberships **By Group** (with live group ON/OFF and brightness test) or **By Device** (matrix `0`–`15`), and sync memberships from ballasts.
@@ -251,6 +251,7 @@ The updated group mask is published to `{base_topic}/light/{long_address}/groups
 
 *   `{base}/status` — Bridge availability (`online` / `offline` LWT).
 *   `{base}/system/fault` — Bus physical health (`{"bus_fault":"none"}` or `{"bus_fault":"short_circuit_or_no_power"}`).
+*   `{base}/system/stats` — Periodic bridge telemetry (`uptime_seconds`, `free_heap`, and DALI `bus_stats`).
 *   `{base}/ip_addr`, `{base}/version`, `{base}/build_time` — Bridge metadata.
 *   `{base}/config/get`, `{base}/config/set` — Read or update bridge configuration via JSON.
 *   `{base}/config/bus/scan`, `{base}/config/bus/initialize`, `{base}/config/input_device/initialize` — Trigger non-destructive scan or commissioning (status reported on `{base}/config/bus/sync_status`).

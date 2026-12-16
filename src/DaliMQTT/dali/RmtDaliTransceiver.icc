@@ -199,7 +199,24 @@ inline void RmtDaliTransceiver::decodeSymbols(const rmt_symbol_word_t* symbols, 
 }
 
 inline void RmtDaliTransceiver::dispatchFrame(const DaliFrameType type, const uint32_t data,
-                                              const uint8_t bits) const noexcept {
+                                              const uint8_t bits) noexcept {
+    switch (type) {
+    case DaliFrameType::Forward16:
+    case DaliFrameType::Forward24:
+    case DaliFrameType::Backward8:
+        m_rxFrames.fetch_add(1, std::memory_order_relaxed);
+        break;
+    case DaliFrameType::Collision:
+        m_collisions.fetch_add(1, std::memory_order_relaxed);
+        break;
+    case DaliFrameType::NoiseCorrupted:
+        m_noiseCorrupted.fetch_add(1, std::memory_order_relaxed);
+        break;
+    case DaliFrameType::TxEchoSuccess:
+    case DaliFrameType::Wakeup:
+        break;
+    }
+
     if (m_frameCb) {
         const DaliRawFrame frame{.data = data, .bits = bits, .type = type, .timestampUs = esp_timer_get_time()};
         m_frameCb(frame, m_frameCbCtx);
@@ -212,6 +229,15 @@ inline DaliBusPhysicalState RmtDaliTransceiver::getPhysicalBusState() const noex
     }
     return m_isBusStuckActive.load(std::memory_order_relaxed) ? DaliBusPhysicalState::StuckActive
                                                               : DaliBusPhysicalState::NormalIdle;
+}
+
+inline DaliPhyStats RmtDaliTransceiver::getStats() const noexcept {
+    return DaliPhyStats{
+        .txFrames = m_txFrames.load(std::memory_order_relaxed),
+        .rxFrames = m_rxFrames.load(std::memory_order_relaxed),
+        .collisions = m_collisions.load(std::memory_order_relaxed),
+        .noiseCorrupted = m_noiseCorrupted.load(std::memory_order_relaxed),
+    };
 }
 
 } // namespace daliMQTT

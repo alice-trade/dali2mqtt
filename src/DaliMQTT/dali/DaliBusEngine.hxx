@@ -27,6 +27,15 @@ struct RawTransactionResult {
     std::optional<uint8_t> response{std::nullopt};
 };
 
+struct DaliBusStats {
+    uint32_t txFrames{0};
+    uint32_t rxFrames{0};
+    uint32_t collisions{0};
+    uint32_t noiseCorrupted{0};
+    uint32_t timeouts{0};
+    uint32_t txRetries{0};
+};
+
 class DaliBusEngine {
   public:
     DaliBusEngine(RmtDaliTransceiver& transceiver, uint8_t busId);
@@ -66,6 +75,7 @@ class DaliBusEngine {
     uint32_t findAddressBinarySearch(bool is24BitInputDevice) const;
 
     [[nodiscard]] inline BusHealth checkHealth() const noexcept;
+    [[nodiscard]] inline DaliBusStats getStats() const noexcept;
     [[nodiscard]] inline uint8_t getBusId() const noexcept;
     [[nodiscard]] inline bool isInitialized() const noexcept;
     inline void setSnifferCallback(BusSnifferCallback cb, void* ctx) noexcept;
@@ -119,6 +129,8 @@ class DaliBusEngine {
     StaticTask_t m_workerTaskBuffer{};
 
     mutable std::atomic<uint16_t> m_nextToken{1};
+    mutable std::atomic<uint32_t> m_timeouts{0};
+    mutable std::atomic<uint32_t> m_txRetries{0};
     std::atomic<bool> m_running{false};
 };
 static_assert(DaliBusConcept<DaliBusEngine>, "DaliBusEngine must strictly satisfy DaliBusConcept");

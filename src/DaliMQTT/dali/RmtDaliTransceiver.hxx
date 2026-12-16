@@ -29,6 +29,13 @@ enum class DaliBusPhysicalState : uint8_t {
     StuckActive, // Short circuit or voltage drop (< 9.5V) for more than 500 ms
 };
 
+struct DaliPhyStats {
+    uint32_t txFrames{0};
+    uint32_t rxFrames{0};
+    uint32_t collisions{0};
+    uint32_t noiseCorrupted{0};
+};
+
 using PhyFrameCallback = void (*)(const DaliRawFrame& frame, void* userCtx);
 
 class RmtDaliTransceiver {
@@ -45,6 +52,7 @@ class RmtDaliTransceiver {
     [[nodiscard]] inline bool isInitialized() const noexcept;
     inline void setFrameCallback(PhyFrameCallback cb, void* ctx) noexcept;
     [[nodiscard]] DaliBusPhysicalState getPhysicalBusState() const noexcept;
+    [[nodiscard]] inline DaliPhyStats getStats() const noexcept;
 
   private:
     struct Timing;
@@ -72,7 +80,7 @@ class RmtDaliTransceiver {
 
     inline size_t encodeManchester(uint32_t data, uint8_t bits) noexcept;
     inline void decodeSymbols(const rmt_symbol_word_t* symbols, size_t count) noexcept;
-    inline void dispatchFrame(DaliFrameType type, uint32_t data, uint8_t bits) const noexcept;
+    inline void dispatchFrame(DaliFrameType type, uint32_t data, uint8_t bits) noexcept;
 
     static constexpr rmt_symbol_word_t makeSymbol(uint32_t dur0, uint8_t lvl0, uint32_t dur1, uint8_t lvl1) noexcept;
 
@@ -107,6 +115,11 @@ class RmtDaliTransceiver {
 
     std::atomic<bool> m_isBusStuckActive{false};
     int64_t m_lineActiveStartUs{0};
+
+    std::atomic<uint32_t> m_txFrames{0};
+    std::atomic<uint32_t> m_rxFrames{0};
+    std::atomic<uint32_t> m_collisions{0};
+    std::atomic<uint32_t> m_noiseCorrupted{0};
 };
 
 static_assert(DaliTransceiverConcept<RmtDaliTransceiver>,

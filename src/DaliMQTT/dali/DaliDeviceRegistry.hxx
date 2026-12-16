@@ -87,6 +87,7 @@ class DaliDeviceRegistry {
     inline void endOperation() noexcept;
     [[nodiscard]] inline DaliOperationStatus getOperationStatus() const noexcept;
     [[nodiscard]] inline BusHealth checkBusHealth() const noexcept;
+    [[nodiscard]] inline DaliBusStats getBusStats() const noexcept;
 
     esp_err_t setBrightness(DaliLongAddress_t longAddr, uint8_t level);
     esp_err_t setPower(DaliLongAddress_t longAddr, bool on);

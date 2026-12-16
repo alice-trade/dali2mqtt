@@ -33,7 +33,7 @@ Configuration is persisted in NVS on the ESP32. You can view and modify settings
 | :--- | :--- | :--- |
 | `dali_poll_interval_ms` | `300000` | Full cycle interval (in ms, min `500`) for background round-robin polling of DALI devices. |
 | `raw_monitor_enabled` | `false` | Stream all raw DALI bus frames (`fwd16`, `fwd24`, `back8`, `collision`, `noise`) to `{base}/raw/monitor` (requires reboot). |
-| `telemetry_interval_sec` | `60` | Interval (in seconds) for publishing periodic bridge telemetry (`ip_addr`). |
+| `telemetry_interval_sec` | `60` | Interval in seconds (`10`–`86400`, or `0` to disable) for publishing periodic bridge telemetry (`ip_addr` and `system/stats`). |
 | `syslog_enabled` | `false` | Enable forwarding ESP-IDF logs over UDP port 514 to a remote Syslog server. |
 | `syslog_server` | `""` | IPv4 address or hostname of the remote Syslog server. |
 

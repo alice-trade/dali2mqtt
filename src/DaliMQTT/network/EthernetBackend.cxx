@@ -156,7 +156,7 @@ void EthernetBackend::startMdns(const char* hostname, const char* clientId) {
 
     mdns_hostname_set(hostname);
     char instanceName[64];
-    snprintf(instanceName, sizeof(instanceName), "DALI Bridge (%s)", clientId);
+    snprintf(instanceName, sizeof(instanceName), "DALI2MQTT Bridge (%s)", clientId);
     mdns_instance_name_set(instanceName);
 
     mdns_service_add(nullptr, "_http", "_tcp", 80, nullptr, 0);

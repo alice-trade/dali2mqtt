@@ -112,9 +112,32 @@ static void test_groups_and_scenes_boundaries() {
     }
 }
 
+static void test_bus_stats_defaults_and_unstarted_guard() {
+    auto phy = std::make_unique<RmtDaliTransceiver>();
+    auto bus = std::make_unique<DaliBusEngine>(*phy, 0);
+    auto registry = std::make_unique<DaliDeviceRegistry>(*bus);
+
+    const auto phyStats = phy->getStats();
+    TEST_ASSERT_EQUAL_UINT32(0, phyStats.txFrames);
+    TEST_ASSERT_EQUAL_UINT32(0, phyStats.rxFrames);
+    TEST_ASSERT_EQUAL_UINT32(0, phyStats.collisions);
+    TEST_ASSERT_EQUAL_UINT32(0, phyStats.noiseCorrupted);
+
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, bus->sendRaw(0xFE00, 16));
+
+    const auto busStats = registry->getBusStats();
+    TEST_ASSERT_EQUAL_UINT32(0, busStats.txFrames);
+    TEST_ASSERT_EQUAL_UINT32(0, busStats.rxFrames);
+    TEST_ASSERT_EQUAL_UINT32(0, busStats.collisions);
+    TEST_ASSERT_EQUAL_UINT32(0, busStats.noiseCorrupted);
+    TEST_ASSERT_EQUAL_UINT32(0, busStats.timeouts);
+    TEST_ASSERT_EQUAL_UINT32(0, busStats.txRetries);
+}
+
 void run_dali_registry_and_engine_tests() {
     RUN_TEST(test_nvs_blob_struct_alignment_and_layout);
     RUN_TEST(test_device_registry_sync_queuing);
     RUN_TEST(test_sniffer_frame_logic_state_updates);
     RUN_TEST(test_groups_and_scenes_boundaries);
+    RUN_TEST(test_bus_stats_defaults_and_unstarted_guard);
 }
