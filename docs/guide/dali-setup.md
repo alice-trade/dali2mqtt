@@ -23,6 +23,7 @@ On the **Devices** tab:
 Use the **Devices** tab to filter (`All`, `Lights`, `Inputs`, `Issues`), search by name/address/GTIN, and test your bus:
 *   **Luminaires**: View Short Address (`A0`–`A63`), 24-bit Long Address, Device Type (`DT6`, `DT8 CCT/RGB`), and online/fault status. Use **Blink** to identify a luminaire, toggle **ON/OFF**, adjust brightness (`0`–`254`), or expand parameters (`Min / Max`, `Power-on`, `System fail`, `GTIN`).
 *   **Input Devices**: View discovered 24-bit sensors/controllers, their Long Address, GTIN, and online/offline status.
+*   **Removing Offline Devices**: Offline luminaires and input devices show a remove button to clear stale entries from the registry, custom names, and Home Assistant Discovery. Physically connected devices will reappear on the next **Scan**.
 
 ## 5. Group Assignments
 1.  Open the **Groups & Scenes** tab and select **Groups**.

@@ -187,6 +187,7 @@ void MqttBridge::onMqttConnectedBridge(void* ctx) {
         "/config/scene/set",
         "/config/names/get",
         "/config/names/set",
+        "/config/device/remove",
         "/config/bus/scan",
         "/config/bus/initialize",
         "/config/input_device/initialize",
@@ -603,6 +604,8 @@ void MqttBridge::routeIncomingCommand(std::string_view topic, std::string_view p
         handleNamesGetCommand();
     } else if (subTopic == "/config/names/set") {
         handleNamesSetCommand(payload);
+    } else if (subTopic == "/config/device/remove") {
+        handleDeviceRemoveCommand(payload);
     } else if (subTopic == "/config/bus/scan") {
         handleBusScanCommand();
     } else if (subTopic == "/config/bus/initialize") {
@@ -1299,7 +1302,11 @@ void MqttBridge::handleNamesSetCommand(std::string_view payload) const {
         }
 
         for (JsonPair kv : incoming.as<JsonObject>()) {
-            currentNames[kv.key()] = kv.value();
+            if (kv.value().isNull() || (kv.value().is<const char*>() && kv.value().as<const char*>()[0] == '\0')) {
+                currentNames.remove(kv.key().c_str());
+            } else {
+                currentNames[kv.key()] = kv.value();
+            }
         }
 
         if (currentNames.overflowed()) {
@@ -1338,6 +1345,92 @@ void MqttBridge::handleNamesSetCommand(std::string_view payload) const {
     }
 
     publishResult(err == ESP_OK);
+}
+
+void MqttBridge::clearRetainedDeviceTopics(MqttClient& mqtt, const ConfigStructure& cfg,
+                                           const DaliLongAddress_t longAddr, const uint8_t busId) {
+    if (!mqtt.isConnected())
+        return;
+
+    const auto addrStr = utils::longAddressToString(longAddr);
+    char topic[128];
+
+    snprintf(topic, sizeof(topic), "%s/light/%s/attributes", cfg.mqttBaseTopic.c_str(), addrStr.data());
+    mqtt.publish(topic, "", 1, true);
+
+    snprintf(topic, sizeof(topic), "%s/light/%s/groups", cfg.mqttBaseTopic.c_str(), addrStr.data());
+    mqtt.publish(topic, "", 1, true);
+
+    if (cfg.hassDiscoveryEnabled) {
+        snprintf(topic, sizeof(topic), "%s/light/dali_%s_b%u_la_%s/config", cfg.hassDiscoveryPrefix.c_str(),
+                 cfg.clientId.c_str(), static_cast<unsigned>(busId), addrStr.data());
+        mqtt.publish(topic, "", 1, true);
+
+        snprintf(topic, sizeof(topic), "%s/binary_sensor/dali_%s_b%u_la_%s_fault/config",
+                 cfg.hassDiscoveryPrefix.c_str(), cfg.clientId.c_str(), static_cast<unsigned>(busId), addrStr.data());
+        mqtt.publish(topic, "", 1, true);
+    }
+}
+
+void MqttBridge::handleDeviceRemoveCommand(const std::string_view payload) const {
+    char resTopic[128];
+    snprintf(resTopic, sizeof(resTopic), "%s/config/device/remove/response", m_baseTopic.c_str());
+
+    auto publishError = [&](const char* msg) {
+        char errPayload[128];
+        snprintf(errPayload, sizeof(errPayload), R"({"status":"error","message":"%s"})", msg);
+        m_mqtt.publish(resTopic, errPayload, 0, false);
+    };
+
+    if (m_ota.isUpdating()) {
+        publishError("OTA update in progress");
+        return;
+    }
+
+    JsonDocument doc;
+    if (deserializeJson(doc, payload.data(), payload.size()) != DeserializationError::Ok) {
+        publishError("Invalid JSON");
+        return;
+    }
+
+    const char* rawAddr = doc["long_address"].is<const char*>() ? doc["long_address"].as<const char*>()
+                          : doc["address"].is<const char*>()    ? doc["address"].as<const char*>()
+                                                                : nullptr;
+    if (!rawAddr) {
+        publishError("Missing address");
+        return;
+    }
+
+    const auto laOpt = utils::stringToLongAddress(rawAddr);
+    if (!laOpt) {
+        publishError("Invalid address");
+        return;
+    }
+
+    DaliInternalAddr removedAddr{};
+    bool isInput = false;
+    const esp_err_t err = m_daliRegistry.removeDevice(*laOpt, &removedAddr, &isInput);
+    if (err == ESP_ERR_INVALID_STATE) {
+        publishError("Bus operation in progress");
+        return;
+    }
+    if (err == ESP_ERR_NOT_FOUND) {
+        publishError("Device not found");
+        return;
+    }
+    if (err != ESP_OK) {
+        publishError("Failed to remove device");
+        return;
+    }
+
+    if (!isInput) {
+        clearRetainedDeviceTopics(m_mqtt, *m_config.get(), *laOpt, removedAddr.bus());
+    }
+
+    const auto addrStr = utils::longAddressToString(*laOpt);
+    char okPayload[64];
+    snprintf(okPayload, sizeof(okPayload), R"({"status":"ok","address":"%s"})", addrStr.data());
+    m_mqtt.publish(resTopic, okPayload, 0, false);
 }
 
 void MqttBridge::publishBusSyncStatus(const char* status, const char* lastAction) const {

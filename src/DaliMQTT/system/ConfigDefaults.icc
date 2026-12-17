@@ -54,8 +54,8 @@ inline ConfigStructure makeDefaultConfig() {
 #endif
 
 #ifdef CONFIG_DALI2MQTT_SYSLOG_ENABLED_BY_DEFAULT
-    cfg.syslogEnabled = true;
     cfg.syslogServer = CONFIG_DALI2MQTT_SYSLOG_DEFAULT_SERVER;
+    cfg.syslogEnabled = !cfg.syslogServer.empty();
 #endif
 
     return cfg;

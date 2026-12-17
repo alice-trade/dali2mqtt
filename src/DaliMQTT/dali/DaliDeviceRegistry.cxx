@@ -974,33 +974,81 @@ void DaliDeviceRegistry::pollTaskRunner(void* arg) {
     }
 }
 
-esp_err_t DaliDeviceRegistry::removeDevice(const DaliLongAddress_t longAddr) {
+esp_err_t DaliDeviceRegistry::removeDevice(const DaliLongAddress_t longAddr, DaliInternalAddr* outAddr,
+                                           bool* outIsInput) {
+    auto isBusy = [this]() noexcept {
+        return getOperationStatus() != DaliOperationStatus::Idle || m_paused.load(std::memory_order_acquire);
+    };
+
+    if (isBusy() || m_scanCommissionActive.load(std::memory_order_acquire)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    ScanCommissionGuard guard(m_scanCommissionActive, m_bus);
+    if (isBusy()) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    DaliDevice backupDev{};
+    std::optional<GroupMask> backupGroups;
+    DaliInternalAddr removedAddr{};
+    bool isInput = false;
+    size_t clearedMapIdx = m_internalToLongMap.size();
+
     {
         std::lock_guard<std::mutex> lock(m_registryMutex);
 
         const auto it = std::ranges::find_if(
             m_devices, [longAddr](const DaliDevice& d) { return getIdentity(d).longAddress == longAddr; });
-
-        if (it == m_devices.end())
+        if (it == m_devices.end()) {
             return ESP_ERR_NOT_FOUND;
+        }
 
-        const auto intAddr = getIdentity(*it).internalAddress;
-        if (intAddr.bus() < BusCount && intAddr.isAssigned()) {
-            size_t mapIdx = (intAddr.bus() * 64) + intAddr.shortAddr();
-            if (etl::holds_alternative<InputDevice>(*it)) {
+        isInput = etl::holds_alternative<InputDevice>(*it);
+        removedAddr = getIdentity(*it).internalAddress;
+        backupDev = *it;
+
+        if (removedAddr.bus() < BusCount && removedAddr.isAssigned()) {
+            size_t mapIdx = (removedAddr.bus() * 64) + removedAddr.shortAddr();
+            if (isInput) {
                 mapIdx += (BusCount * 64);
             }
-            if (mapIdx < m_internalToLongMap.size()) {
+            if (mapIdx < m_internalToLongMap.size() && m_internalToLongMap[mapIdx] == longAddr) {
                 m_internalToLongMap[mapIdx] = InvalidLongAddr;
+                clearedMapIdx = mapIdx;
             }
         }
 
-        m_groupAssignments.erase(longAddr);
+        if (const auto grpIt = m_groupAssignments.find(longAddr); grpIt != m_groupAssignments.end()) {
+            backupGroups = grpIt->second;
+            m_groupAssignments.erase(grpIt);
+        }
+
         m_devices.erase(it);
     }
 
-    saveAddressMapToNvs();
-    ESP_LOGI(TAG, "Device 0x%06lX manually removed from registry and NVS.", longAddr);
+    if (const esp_err_t err = saveAddressMapToNvs(); err != ESP_OK) {
+        std::lock_guard<std::mutex> lock(m_registryMutex);
+        if (!m_devices.full()) {
+            m_devices.push_back(backupDev);
+            if (clearedMapIdx < m_internalToLongMap.size()) {
+                m_internalToLongMap[clearedMapIdx] = longAddr;
+            }
+            if (backupGroups.has_value() && !m_groupAssignments.full()) {
+                m_groupAssignments[longAddr] = *backupGroups;
+            }
+        }
+        return err;
+    }
+
+    if (outAddr) {
+        *outAddr = removedAddr;
+    }
+    if (outIsInput) {
+        *outIsInput = isInput;
+    }
+
+    ESP_LOGI(TAG, "Device 0x%06lX manually removed from registry and NVS.", static_cast<unsigned long>(longAddr));
     return ESP_OK;
 }
 void DaliDeviceRegistry::requestBroadcastSync(const uint32_t baseDelayMs, const uint32_t staggerStepMs) {
@@ -1597,19 +1645,16 @@ bool DaliDeviceRegistry::loadAddressMapFromNvs() {
 }
 
 esp_err_t DaliDeviceRegistry::saveAddressMapToNvs() {
+    std::lock_guard<std::mutex> nvsLock(m_nvsWriteMutex);
     const NvsHandle nvs(NVS_NAMESPACE, NVS_READWRITE);
     if (!nvs)
         return ESP_FAIL;
 
-    std::unique_lock<std::mutex> nvsLock(m_nvsWriteMutex, std::try_to_lock);
-    if (!nvsLock.owns_lock()) {
-        m_nvsDirty = true;
-        return ESP_OK;
-    }
     size_t count = 0;
 
     {
         std::lock_guard<std::mutex> regLock(m_registryMutex);
+        m_nvsDirty = false;
 
         for (const auto& dev : m_devices) {
             if (count >= m_nvsBlobScratchpad.size())
@@ -1667,6 +1712,11 @@ esp_err_t DaliDeviceRegistry::saveAddressMapToNvs() {
     if (err == ESP_OK) {
         ESP_LOGI(TAG, "Successfully saved %zu devices to NVS blob", count);
     } else {
+        {
+            std::lock_guard<std::mutex> regLock(m_registryMutex);
+            m_nvsDirty = true;
+            m_lastNvsDirtyTsMs = esp_timer_get_time() / 1000;
+        }
         ESP_LOGE(TAG, "Failed to save devices to NVS: %s", esp_err_to_name(err));
     }
 

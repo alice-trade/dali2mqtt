@@ -311,7 +311,21 @@ Immediately republishes all cached device states, static attributes, and group s
 
 ### Custom Device Names
 *   **Get Names:** Publish `{}` to `{base}/config/names/get` -> Response `{"0A1B2C": "Kitchen"}` on `{base}/config/names/get/response`.
-*   **Set Names:** Publish `{"0A1B2C": "Kitchen"}` to `{base}/config/names/set` -> Merges names into NVS, republishes Home Assistant Discovery if enabled, and responds on `{base}/config/names/set/response`.
+*   **Set Names:** Publish `{"0A1B2C": "Kitchen"}` to `{base}/config/names/set` -> Merges names into NVS (pass `null` or `""` to delete an entry), republishes Home Assistant Discovery if enabled, and responds on `{base}/config/names/set/response`.
+
+### Remove Device
+**Topic:** `{base}/config/device/remove`
+**Payload:**
+```json
+{
+  "long_address": "0A1B2C"
+}
+```
+*(Also accepts `"address"`.)*
+
+**Response Topic:** `{base}/config/device/remove/response` -> `{"status":"ok","address":"0A1B2C"}` or `{"status":"error","message":"..."}`.
+
+Removes the device from the registry and NVS cache. For luminaires, clears retained `{base}/light/{long_addr}/attributes`, `{base}/light/{long_addr}/groups`, and Home Assistant Discovery config topics.
 
 ### Home Assistant Discovery Trigger
 *   **Topic:** `{base}/config/discovery/publish` (Payload: `{}`)

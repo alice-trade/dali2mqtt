@@ -39,6 +39,8 @@ class MqttBridge {
     void publishHomeAssistantDiscovery() const;
     bool enqueueIncomingMessage(const char* topic, int topicLen, const char* data, int dataLen) const;
     void publishTelemetry() const;
+    static void clearRetainedDeviceTopics(MqttClient& mqtt, const ConfigStructure& cfg, DaliLongAddress_t longAddr,
+                                          uint8_t busId);
 
   private:
     struct DeviceAttributesEvent {
@@ -104,6 +106,7 @@ class MqttBridge {
     void handleSceneConfigSetCommand(std::string_view payload) const;
     void handleNamesGetCommand() const;
     void handleNamesSetCommand(std::string_view payload) const;
+    void handleDeviceRemoveCommand(std::string_view payload) const;
     void replayAllCachedStates() const;
     void publishOtaStatus(OtaStatus status, uint8_t pct, const char* message, bool retain = false) const;
     void handleHomeAssistantStatus(std::string_view payload) const;

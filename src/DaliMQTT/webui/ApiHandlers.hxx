@@ -43,6 +43,7 @@ struct ApiHandlers {
 
     static esp_err_t getDaliDevices(httpd_req_t* req);
     static esp_err_t controlDaliDevice(httpd_req_t* req);
+    static esp_err_t removeDaliDevice(httpd_req_t* req);
     static esp_err_t scanDaliBus(httpd_req_t* req);
     static esp_err_t initializeDaliBus(httpd_req_t* req);
     static esp_err_t initializeDaliInputs(httpd_req_t* req);

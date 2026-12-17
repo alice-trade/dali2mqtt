@@ -1,12 +1,13 @@
 // Copyright (c) 2026 Alice-Trade Inc.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include <unity.h>
 #include "dali/DaliBusEngine.hxx"
 #include "dali/DaliDeviceRegistry.hxx"
 #include "dali/RmtDaliTransceiver.hxx"
+#include "utils/NvsHandle.hxx"
 #include <cstdio>
 #include <esp_timer.h>
+#include <unity.h>
 
 using namespace daliMQTT;
 
@@ -72,18 +73,16 @@ static void test_sniffer_frame_logic_state_updates() {
         DaliLongAddress_t addr{0};
     } capture;
 
-    registry->setDeviceStateCallback([](const DeviceStateChangeEvent& ev, void* ctx) {
-        auto* cap = static_cast<SnifferCapture*>(ctx);
-        cap->level = ev.level;
-        cap->addr = ev.longAddress;
-        cap->called = true;
-    }, &capture);
+    registry->setDeviceStateCallback(
+        [](const DeviceStateChangeEvent& ev, void* ctx) {
+            auto* cap = static_cast<SnifferCapture*>(ctx);
+            cap->level = ev.level;
+            cap->addr = ev.longAddress;
+            cap->called = true;
+        },
+        &capture);
 
-    const DaliRawFrame dacpFrame{
-        .data = (0x0A << 8) | 180,
-        .bits = 16,
-        .type = DaliFrameType::Forward16
-    };
+    const DaliRawFrame dacpFrame{.data = (0x0A << 8) | 180, .bits = 16, .type = DaliFrameType::Forward16};
 
     capture.called = false;
     registry->processSnifferFrame(dacpFrame);
@@ -134,10 +133,72 @@ static void test_bus_stats_defaults_and_unstarted_guard() {
     TEST_ASSERT_EQUAL_UINT32(0, busStats.txRetries);
 }
 
+static void test_remove_device_and_persistence() {
+    {
+        const NvsHandle nvs(CONFIG_DALI2MQTT_NVS_DALI_NAMESPACE, NVS_READWRITE);
+        TEST_ASSERT_TRUE(static_cast<bool>(nvs));
+
+        AddressMapBlobItem items[2]{};
+        items[0].longAddress = 0x0A1B2C;
+        items[0].internalAddress = DaliInternalAddr(0, 3).value;
+        items[0].isInput = false;
+        items[0].groupMask = 0x0005;
+
+        items[1].longAddress = 0x0D1E2F;
+        items[1].internalAddress = DaliInternalAddr(0, 7).value;
+        items[1].isInput = true;
+
+        TEST_ASSERT_EQUAL(ESP_OK, nvs_set_blob(nvs.get(), "addr_map", items, sizeof(items)));
+        TEST_ASSERT_EQUAL(ESP_OK, nvs_commit(nvs.get()));
+    }
+
+    auto phy = std::make_unique<RmtDaliTransceiver>();
+    auto bus = std::make_unique<DaliBusEngine>(*phy, 0);
+    auto registry = std::make_unique<DaliDeviceRegistry>(*bus);
+    TEST_ASSERT_EQUAL(ESP_OK, registry->init());
+    TEST_ASSERT_EQUAL_UINT32(2, registry->getDeviceCount());
+
+    TEST_ASSERT_TRUE(registry->tryBeginOperation(DaliOperationStatus::Scanning));
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_STATE, registry->removeDevice(0x0A1B2C));
+    registry->endOperation();
+
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FOUND, registry->removeDevice(0x999999));
+
+    DaliInternalAddr removedAddr{};
+    bool isInput = true;
+    TEST_ASSERT_EQUAL(ESP_OK, registry->removeDevice(0x0A1B2C, &removedAddr, &isInput));
+    TEST_ASSERT_EQUAL_UINT8(0, removedAddr.bus());
+    TEST_ASSERT_EQUAL_UINT8(3, removedAddr.shortAddr());
+    TEST_ASSERT_FALSE(isInput);
+    TEST_ASSERT_EQUAL_UINT32(1, registry->getDeviceCount());
+    TEST_ASSERT_FALSE(registry->getLongAddress(DaliInternalAddr(0, 3), false).has_value());
+    TEST_ASSERT_FALSE(registry->getGroupAssignments().contains(0x0A1B2C));
+
+    {
+        auto reloaded = std::make_unique<DaliDeviceRegistry>(*bus);
+        TEST_ASSERT_EQUAL(ESP_OK, reloaded->init());
+        TEST_ASSERT_EQUAL_UINT32(1, reloaded->getDeviceCount());
+        const auto remainingLa = reloaded->getLongAddress(DaliInternalAddr(0, 7), true);
+        TEST_ASSERT_TRUE(remainingLa.has_value());
+        TEST_ASSERT_EQUAL_HEX32(0x0D1E2F, *remainingLa);
+    }
+
+    TEST_ASSERT_EQUAL(ESP_OK, registry->removeDevice(0x0D1E2F, &removedAddr, &isInput));
+    TEST_ASSERT_TRUE(isInput);
+    TEST_ASSERT_EQUAL_UINT32(0, registry->getDeviceCount());
+
+    {
+        auto reloadedEmpty = std::make_unique<DaliDeviceRegistry>(*bus);
+        TEST_ASSERT_EQUAL(ESP_OK, reloadedEmpty->init());
+        TEST_ASSERT_EQUAL_UINT32(0, reloadedEmpty->getDeviceCount());
+    }
+}
+
 void run_dali_registry_and_engine_tests() {
     RUN_TEST(test_nvs_blob_struct_alignment_and_layout);
     RUN_TEST(test_device_registry_sync_queuing);
     RUN_TEST(test_sniffer_frame_logic_state_updates);
     RUN_TEST(test_groups_and_scenes_boundaries);
     RUN_TEST(test_bus_stats_defaults_and_unstarted_guard);
+    RUN_TEST(test_remove_device_and_persistence);
 }

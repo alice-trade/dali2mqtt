@@ -35,6 +35,7 @@ const menuRef = ref<HTMLElement | null>(null);
 
 const expanded = reactive<Record<string, boolean>>({});
 const busyAddr = reactive<Record<string, boolean>>({});
+const removingAddr = ref<string | null>(null);
 const blinkingAddr = ref<string | null>(null);
 const draftLevels = reactive<Record<string, number>>({});
 
@@ -185,7 +186,7 @@ const cancelEdit = () => {
 };
 
 const saveEdit = async (addr: string) => {
-  if (savingName.value) return;
+  if (savingName.value || removingAddr.value) return;
   const trimmed = editingName.value.trim();
   const prev = (deviceNames.value[addr] || '').trim();
   if (trimmed === prev) {
@@ -330,6 +331,52 @@ const blinkDevice = async (d: DaliDevice) => {
     if (isMounted) {
       blinkingAddr.value = null;
     }
+  }
+};
+
+const removeDevice = async (d: DaliDevice) => {
+  const addr = d.long_address;
+  if (removingAddr.value || savingName.value || busOp.busy.value) return;
+
+  const ok = await confirmDialog({
+    title: 'Remove device',
+    message: `Remove "${displayName(d)}" (${addr}) from the registry? If it is still connected to the bus, it will reappear after the next Scan.`,
+    confirmText: 'Remove',
+    danger: true,
+  });
+  if (!ok || !isMounted || removingAddr.value || savingName.value || busOp.busy.value) return;
+
+  removingAddr.value = addr;
+  try {
+    await api.removeDevice(addr);
+    if (isMounted) {
+      cancelSliderTimer(addr);
+      delete draftLevels[addr];
+      delete lastSentLevels[addr];
+      delete expanded[addr];
+      delete busyAddr[addr];
+      if (editingAddr.value === addr) cancelEdit();
+      devices.value = devices.value.filter((x) => x.long_address !== addr);
+    }
+    if (addr in deviceNames.value) {
+      const nextNames = { ...deviceNames.value };
+      delete nextNames[addr];
+      try {
+        await api.saveDaliNames(nextNames);
+        if (isMounted) {
+          deviceNames.value = nextNames;
+          toast.success('Device removed');
+        }
+      } catch {
+        if (isMounted) toast.error('Device removed, but failed to clear custom name');
+      }
+    } else if (isMounted) {
+      toast.success('Device removed');
+    }
+  } catch (err) {
+    if (isMounted) toast.error(getErrorMessage(err, 'Failed to remove device'));
+  } finally {
+    removingAddr.value = null;
   }
 };
 
@@ -635,6 +682,22 @@ onUnmounted(() => {
               </div>
 
               <button
+                  v-if="!d.available"
+                  type="button"
+                  class="btn btn-danger-soft btn-sm btn-icon"
+                  title="Remove device"
+                  :aria-label="`Remove ${displayName(d)}`"
+                  :disabled="busOp.busy.value || savingName || Boolean(removingAddr)"
+                  @click="removeDevice(d)"
+              >
+                <AppIcon
+                    :name="removingAddr === d.long_address ? 'refresh' : 'trash'"
+                    :size="14"
+                    :class="{ spin: removingAddr === d.long_address }"
+                />
+              </button>
+
+              <button
                   type="button"
                   class="btn btn-ghost btn-sm btn-icon"
                   :aria-expanded="Boolean(expanded[d.long_address])"
@@ -724,9 +787,26 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <span class="badge" :class="d.available ? 'badge-ok' : 'badge-danger'">
-            {{ d.available ? 'Online' : 'Offline' }}
-          </span>
+          <div class="row input-actions">
+            <span class="badge" :class="d.available ? 'badge-ok' : 'badge-danger'">
+              {{ d.available ? 'Online' : 'Offline' }}
+            </span>
+            <button
+                v-if="!d.available"
+                type="button"
+                class="btn btn-danger-soft btn-sm btn-icon"
+                title="Remove device"
+                :aria-label="`Remove ${displayName(d)}`"
+                :disabled="busOp.busy.value || savingName || Boolean(removingAddr)"
+                @click="removeDevice(d)"
+            >
+              <AppIcon
+                  :name="removingAddr === d.long_address ? 'refresh' : 'trash'"
+                  :size="14"
+                  :class="{ spin: removingAddr === d.long_address }"
+              />
+            </button>
+          </div>
         </div>
       </div>
     </template>
@@ -999,6 +1079,10 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.input-actions {
+  flex-shrink: 0;
 }
 
 @media (max-width: 680px) {

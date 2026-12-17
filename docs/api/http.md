@@ -170,6 +170,23 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
     }
     ```
 
+### Remove Device
+*   **POST** `/api/dali/device/remove`
+*   **Description:** Removes a luminaire or input device from the registry and NVS cache. If MQTT is connected, also clears retained `/attributes`, `/groups`, and Home Assistant Discovery topics for luminaires. Returns `404 Not Found` if the device is not registered, or `409 Conflict` if a bus operation or OTA update is in progress.
+*   **Payload:**
+    ```json
+    {
+      "address": "0A1B2C"
+    }
+    ```
+*   **Response (`200 OK`):**
+    ```json
+    {
+      "status": "ok",
+      "address": "0A1B2C"
+    }
+    ```
+
 ### Get Bus Operation Status
 *   **GET** `/api/dali/status`
 *   **Response (`200 OK`):**

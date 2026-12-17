@@ -118,6 +118,7 @@ class DaliDeviceRegistry {
     void scanBus();
     void commissionNewDevices();
     void commission24BitDevices();
+    esp_err_t removeDevice(DaliLongAddress_t longAddr, DaliInternalAddr* outAddr = nullptr, bool* outIsInput = nullptr);
 
     [[nodiscard]] inline size_t getDeviceCount() const noexcept;
     [[nodiscard]] inline std::optional<DaliDevice> getDeviceAt(size_t index) const noexcept;
@@ -181,8 +182,6 @@ class DaliDeviceRegistry {
 
     static void pollTaskRunner(void* arg);
     [[noreturn]] void pollLoop();
-
-    esp_err_t removeDevice(DaliLongAddress_t longAddr);
 
     void pollSingleDevice(DaliInternalAddr addr);
 

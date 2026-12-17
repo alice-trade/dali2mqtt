@@ -3,6 +3,7 @@
 
 #include "webui/ApiHandlers.hxx"
 #include "dali/DaliDeviceRegistry.hxx"
+#include "mqtt/MqttBridge.hxx"
 #include "mqtt/MqttClient.hxx"
 #include "network/NetworkPlatform.hxx"
 #include "system/ConfigJson.hxx"
@@ -306,8 +307,7 @@ esp_err_t ApiHandlers::getInfo(httpd_req_t* req) {
                          : (daliOp == DaliOperationStatus::Scanning)     ? "Scanning"
                          : (daliOp == DaliOperationStatus::Initializing) ? "Initializing"
                                                                          : "Busy";
-    doc["bus_health"] =
-        (ctx->daliRegistry.checkBusHealth() == BusHealth::ShortCircuit) ? "short_circuit" : "ok";
+    doc["bus_health"] = (ctx->daliRegistry.checkBusHealth() == BusHealth::ShortCircuit) ? "short_circuit" : "ok";
     const auto busStats = ctx->daliRegistry.getBusStats();
     const auto busStatsObj = doc["bus_stats"].to<JsonObject>();
     busStatsObj["tx_frames"] = busStats.txFrames;
@@ -495,6 +495,68 @@ esp_err_t ApiHandlers::controlDaliDevice(httpd_req_t* req) {
 
     char respBuf[64];
     snprintf(respBuf, sizeof(respBuf), R"({"status":"ok","level":%u})", static_cast<unsigned>(appliedLevel));
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_send(req, respBuf, HTTPD_RESP_USE_STRLEN);
+    return ESP_OK;
+}
+
+esp_err_t ApiHandlers::removeDaliDevice(httpd_req_t* req) {
+    auto* ctx = static_cast<ApiContext*>(req->user_ctx);
+    if (checkAuth(req, ctx) != ESP_OK)
+        return ESP_FAIL;
+
+    if (ctx->ota.isUpdating()) {
+        sendJsonError(req, "409 Conflict", "OTA update in progress", true);
+        return ESP_FAIL;
+    }
+
+    char body[96];
+    if (!readStackBody(req, body, sizeof(body)))
+        return ESP_FAIL;
+
+    JsonDocument doc;
+    if (deserializeJson(doc, body) != DeserializationError::Ok) {
+        sendJsonError(req, "400 Bad Request", "Invalid JSON");
+        return ESP_OK;
+    }
+
+    const char* rawAddr = doc["address"].is<const char*>()        ? doc["address"].as<const char*>()
+                          : doc["long_address"].is<const char*>() ? doc["long_address"].as<const char*>()
+                                                                  : nullptr;
+    if (!rawAddr) {
+        sendJsonError(req, "400 Bad Request", "Missing address");
+        return ESP_OK;
+    }
+
+    const auto laOpt = utils::stringToLongAddress(rawAddr);
+    if (!laOpt) {
+        sendJsonError(req, "400 Bad Request", "Invalid address");
+        return ESP_OK;
+    }
+
+    DaliInternalAddr removedAddr{};
+    bool isInput = false;
+    const esp_err_t err = ctx->daliRegistry.removeDevice(*laOpt, &removedAddr, &isInput);
+    if (err == ESP_ERR_INVALID_STATE) {
+        sendJsonError(req, "409 Conflict", "Bus operation in progress");
+        return ESP_OK;
+    }
+    if (err == ESP_ERR_NOT_FOUND) {
+        sendJsonError(req, "404 Not Found", "Device not found");
+        return ESP_OK;
+    }
+    if (err != ESP_OK) {
+        sendJsonError(req, "500 Internal Server Error", "Failed to remove device");
+        return ESP_OK;
+    }
+
+    if (!isInput) {
+        MqttBridge::clearRetainedDeviceTopics(ctx->mqttClient, *ctx->config.get(), *laOpt, removedAddr.bus());
+    }
+
+    const auto addrStr = utils::longAddressToString(*laOpt);
+    char respBuf[64];
+    snprintf(respBuf, sizeof(respBuf), R"({"status":"ok","address":"%s"})", addrStr.data());
     httpd_resp_set_type(req, "application/json");
     httpd_resp_send(req, respBuf, HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
@@ -949,8 +1011,7 @@ esp_err_t ApiHandlers::setDaliScenes(httpd_req_t* req) {
             const auto intAddr = ctx->daliRegistry.getInternalAddress(*laOpt);
             if (intAddr && intAddr->isAssigned()) {
                 const int rawLvl = kv.value().as<int>();
-                levels[intAddr->shortAddr()] =
-                    (rawLvl >= 255) ? 255 : static_cast<uint8_t>(std::clamp(rawLvl, 0, 254));
+                levels[intAddr->shortAddr()] = (rawLvl >= 255) ? 255 : static_cast<uint8_t>(std::clamp(rawLvl, 0, 254));
             }
         }
     }

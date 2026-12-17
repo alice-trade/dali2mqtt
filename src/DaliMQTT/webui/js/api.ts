@@ -103,6 +103,9 @@ export const api = {
   controlDevice(address: string, level?: number, state?: PowerState) {
     return apiClient.post<ControlResponse>('/api/dali/device/control', { address, level, state });
   },
+  removeDevice(address: string) {
+    return apiClient.post<{ status: string; address: string }>('/api/dali/device/remove', { address });
+  },
   daliScan() {
     return apiClient.post('/api/dali/scan');
   },

@@ -46,7 +46,7 @@ esp_err_t WebUI::start() {
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
     config.uri_match_fn = httpd_uri_match_wildcard;
-    config.max_uri_handlers = 25;
+    config.max_uri_handlers = 26;
     config.stack_size = 10240;
     config.recv_wait_timeout = 10;
     config.lru_purge_enable = true;
@@ -60,6 +60,7 @@ esp_err_t WebUI::start() {
         {"/api/system/reboot", HTTP_POST, ApiHandlers::rebootSystem, &m_apiCtx},
         {"/api/dali/devices", HTTP_GET, ApiHandlers::getDaliDevices, &m_apiCtx},
         {"/api/dali/device/control", HTTP_POST, ApiHandlers::controlDaliDevice, &m_apiCtx},
+        {"/api/dali/device/remove", HTTP_POST, ApiHandlers::removeDaliDevice, &m_apiCtx},
         {"/api/dali/scan", HTTP_POST, ApiHandlers::scanDaliBus, &m_apiCtx},
         {"/api/dali/status", HTTP_GET, ApiHandlers::getDaliStatus, &m_apiCtx},
         {"/api/dali/initialize", HTTP_POST, ApiHandlers::initializeDaliBus, &m_apiCtx},
