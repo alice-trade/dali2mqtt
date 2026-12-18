@@ -13,6 +13,7 @@
 #include "system/ConfigStore.hxx"
 #include "system/OtaService.hxx"
 #include "utils/Arena.hxx"
+#include <ArduinoJson.h>
 #include <etl/string.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -43,6 +44,14 @@ class MqttBridge {
                                           uint8_t busId);
 
   private:
+    friend struct MqttBridgeTestPeer;
+
+    struct ParsedRawFrame {
+        uint32_t data{0};
+        uint8_t bits{16};
+        bool valid{false};
+    };
+
     struct DeviceAttributesEvent {
         DaliLongAddress_t longAddress{InvalidLongAddr};
         DaliInternalAddr internalAddress{};
@@ -91,6 +100,7 @@ class MqttBridge {
     void startAsyncBusOperation(DaliOperationStatus opStatus, const char* taskName, const char* startStatus,
                                 void (*runner)(void*)) const;
 
+    static ParsedRawFrame parseRawFrame(JsonVariantConst v, uint8_t explicitBits) noexcept;
     void routeIncomingCommand(std::string_view topic, std::string_view payload) const;
     void handleOtaCommand(std::string_view payload) const;
     void handleLightCommand(std::string_view targetPath, std::string_view payload) const;
@@ -147,7 +157,7 @@ class MqttBridge {
     std::atomic<TaskHandle_t> m_taskHandle{nullptr};
     std::atomic<bool> m_running{false};
 
-    static constexpr size_t BRIDGE_TASK_STACK_SIZE = 6144 / sizeof(StackType_t);
+    static constexpr size_t BRIDGE_TASK_STACK_SIZE = 8192 / sizeof(StackType_t);
     StackType_t m_bridgeTaskStack[BRIDGE_TASK_STACK_SIZE]{};
     StaticTask_t m_bridgeTaskBuffer{};
 };

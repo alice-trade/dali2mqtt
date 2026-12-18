@@ -13,7 +13,6 @@
 namespace daliMQTT {
 
 static constexpr char TAG[] = "ConfigStore";
-static constexpr char NVS_NAMESPACE[] = CONFIG_DALI2MQTT_NVS_NAMESPACE;
 
 esp_err_t ConfigStore::init() {
     if (m_initialized)
@@ -43,7 +42,7 @@ void ConfigStore::generateDefaultClientId(ConfigStructure& cfg) {
 
 esp_err_t ConfigStore::load() {
     std::lock_guard<std::mutex> lock(m_mutex);
-    const NvsHandle nvs(NVS_NAMESPACE, NVS_READONLY);
+    const NvsHandle nvs(NVS_CONFIG_NAMESPACE, NVS_READONLY);
 
     const auto cfg = std::make_shared<ConfigStructure>(makeDefaultConfig());
 
@@ -130,7 +129,7 @@ esp_err_t ConfigStore::load() {
 
 esp_err_t ConfigStore::save(const ConfigStructure& newConfig) {
     std::lock_guard<std::mutex> lock(m_mutex);
-    const NvsHandle nvs(NVS_NAMESPACE, NVS_READWRITE);
+    const NvsHandle nvs(NVS_CONFIG_NAMESPACE, NVS_READWRITE);
     if (!nvs)
         return ESP_FAIL;
 
@@ -183,7 +182,7 @@ esp_err_t ConfigStore::save(const ConfigStructure& newConfig) {
 
 esp_err_t ConfigStore::factoryReset() {
     std::lock_guard<std::mutex> lock(m_mutex);
-    const NvsHandle nvs(NVS_NAMESPACE, NVS_READWRITE);
+    const NvsHandle nvs(NVS_CONFIG_NAMESPACE, NVS_READWRITE);
     if (!nvs)
         return ESP_FAIL;
 
@@ -191,18 +190,18 @@ esp_err_t ConfigStore::factoryReset() {
     const esp_err_t err = nvs_commit(nvs.get());
 
     {
-        const NvsHandle namesNvs("dali_names", NVS_READWRITE);
+        const NvsHandle namesNvs(NVS_NAMES_NAMESPACE, NVS_READWRITE);
         if (namesNvs) {
             nvs_erase_all(namesNvs.get());
             nvs_commit(namesNvs.get());
         }
     }
     {
-        const NvsHandle regNvs(CONFIG_DALI2MQTT_NVS_DALI_NAMESPACE, NVS_READWRITE);
+        const NvsHandle regNvs(NVS_DALI_NAMESPACE, NVS_READWRITE);
         if (regNvs) {
             nvs_erase_all(regNvs.get());
             nvs_commit(regNvs.get());
-            ESP_LOGI(TAG, "DALI device registry namespace ('%s') erased.", CONFIG_DALI2MQTT_NVS_DALI_NAMESPACE);
+            ESP_LOGI(TAG, "DALI device registry namespace ('%s') erased.", NVS_DALI_NAMESPACE);
         }
     }
 

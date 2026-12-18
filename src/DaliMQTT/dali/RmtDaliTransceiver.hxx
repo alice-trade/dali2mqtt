@@ -55,6 +55,8 @@ class RmtDaliTransceiver {
     [[nodiscard]] inline DaliPhyStats getStats() const noexcept;
 
   private:
+    friend struct RmtCodecTestPeer;
+
     struct Timing;
 
     struct TxMessage {

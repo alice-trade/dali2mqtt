@@ -74,6 +74,8 @@ class OtaService {
     [[nodiscard]] static bool isValidHttpUrl(std::string_view url) noexcept;
 
   private:
+    friend struct OtaServiceTestPeer;
+
     struct Sha256State {
         Sha256State() = default;
         inline ~Sha256State();

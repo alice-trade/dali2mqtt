@@ -10,6 +10,7 @@
 #include "system/ConfigStore.hxx"
 #include "system/OtaService.hxx"
 #include "utils/DaliLongAddrConversions.hxx"
+#include "utils/DaliNamingUtils.hxx"
 #include "utils/JsonArenaAllocator.hxx"
 #include "utils/NvsHandle.hxx"
 #include "webui/ApiContext.hxx"
@@ -666,17 +667,16 @@ esp_err_t ApiHandlers::getDaliNames(httpd_req_t* req) {
     std::lock_guard<std::mutex> lock(ctx->arenaMutex);
     ctx->arena.reset();
 
-    constexpr size_t MAX_NAMES_SIZE = 3072;
-    auto* buf = static_cast<char*>(ctx->arena.allocate(MAX_NAMES_SIZE));
+    auto* buf = static_cast<char*>(ctx->arena.allocate(utils::MAX_NAMES_JSON_SIZE));
     if (!buf) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Arena out of memory");
         return ESP_FAIL;
     }
 
-    strncpy(buf, "{}", MAX_NAMES_SIZE);
-    const NvsHandle nvs("dali_names", NVS_READONLY);
+    strncpy(buf, "{}", utils::MAX_NAMES_JSON_SIZE);
+    const NvsHandle nvs(NVS_NAMES_NAMESPACE, NVS_READONLY);
     if (nvs) {
-        size_t len = MAX_NAMES_SIZE;
+        size_t len = utils::MAX_NAMES_JSON_SIZE;
         nvs_get_str(nvs.get(), "names_json", buf, &len);
     }
 
@@ -695,21 +695,24 @@ esp_err_t ApiHandlers::setDaliNames(httpd_req_t* req) {
     ctx->arena.reset();
 
     size_t received = 0;
-    auto* buf = readRequestBodyToArena(req, ctx, 3072, &received);
+    auto* buf = readRequestBodyToArena(req, ctx, utils::MAX_NAMES_JSON_SIZE - 1, &received);
     if (!buf) {
         return ESP_FAIL;
     }
 
     memory::JsonArenaAllocator allocator(ctx->arena);
+    JsonDocument filter(&allocator);
+    filter.to<JsonObject>();
     JsonDocument doc(&allocator);
 
-    const DeserializationError jsonErr = deserializeJson(doc, buf, received);
+    const DeserializationError jsonErr =
+        deserializeJson(doc, static_cast<const char*>(buf), received, DeserializationOption::Filter(filter));
     if (jsonErr != DeserializationError::Ok || !doc.is<JsonObject>()) {
         httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid JSON object");
         return ESP_FAIL;
     }
 
-    const NvsHandle nvs("dali_names", NVS_READWRITE);
+    const NvsHandle nvs(NVS_NAMES_NAMESPACE, NVS_READWRITE);
     if (!nvs) {
         httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "NVS open failed");
         return ESP_FAIL;

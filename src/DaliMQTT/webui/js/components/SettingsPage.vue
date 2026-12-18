@@ -37,6 +37,11 @@ const TABS: { id: SettingsTab; label: string }[] = [
   {id: 'system', label: 'System & OTA'},
 ];
 
+const EXTERNAL_LINKS: { label: string; href: string }[] = [
+  {label: 'Documentation', href: 'https://alice-trade.github.io/dali2mqtt/'},
+  {label: 'Source Code', href: 'https://github.com/alice-trade/dali2mqtt'},
+];
+
 const TAB_FIELDS: Record<SettingsTab, string[]> = {
   network: ['wifi_ssid', 'wifi_password', 'http_domain'],
   mqtt: ['mqtt_uri', 'mqtt_user', 'mqtt_pass', 'mqtt_base_topic', 'client_id', 'mqtt_ca_cert', 'hass_discovery_prefix'],
@@ -443,6 +448,20 @@ onUnmounted(() => {
           <span>{{ t.label }}</span>
           <span v-if="tabHasError(t.id)" class="dot dot-danger"/>
         </button>
+
+        <div class="settings-nav-divider" aria-hidden="true"/>
+
+        <a
+            v-for="link in EXTERNAL_LINKS"
+            :key="link.href"
+            :href="link.href"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="settings-tab settings-link"
+        >
+          <span>{{ link.label }}</span>
+          <AppIcon name="external-link" :size="14" class="link-icon"/>
+        </a>
       </nav>
 
       <div class="settings-body">
@@ -857,6 +876,27 @@ onUnmounted(() => {
   box-shadow: inset 0 0 0 1px var(--border);
 }
 
+.settings-nav-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 6px 0;
+}
+
+.settings-link,
+.settings-link:hover {
+  text-decoration: none;
+}
+
+.link-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: color var(--ease);
+}
+
+.settings-link:hover .link-icon {
+  color: var(--text-secondary);
+}
+
 .settings-body {
   display: flex;
   flex-direction: column;
@@ -905,6 +945,15 @@ onUnmounted(() => {
   .settings-tab {
     width: auto;
     padding: 7px 12px;
+    flex-shrink: 0;
+  }
+
+  .settings-nav-divider {
+    width: 1px;
+    height: auto;
+    align-self: stretch;
+    margin: 4px 2px;
+    flex-shrink: 0;
   }
 }
 </style>

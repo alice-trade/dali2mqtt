@@ -34,7 +34,9 @@ struct ActiveHookGuard {
     ~ActiveHookGuard() { count.fetch_sub(1, std::memory_order_seq_cst); }
 };
 
-size_t copyNoAnsi(char* dst, const size_t dstCap, const char* src, const size_t srcLen) noexcept {
+} // namespace
+
+size_t SyslogService::copyNoAnsi(char* dst, const size_t dstCap, const char* src, const size_t srcLen) noexcept {
     size_t out = 0;
     for (size_t i = 0; i < srcLen && out < dstCap; ++i) {
         if (src[i] == '\x1B' && (i + 1) < srcLen && src[i + 1] == '[') {
@@ -49,8 +51,6 @@ size_t copyNoAnsi(char* dst, const size_t dstCap, const char* src, const size_t 
     }
     return out;
 }
-
-} // namespace
 
 SyslogService::SyslogService() = default;
 

@@ -12,7 +12,6 @@
 namespace daliMQTT {
 
 static constexpr char TAG[] = "DaliRegistry";
-static constexpr char NVS_NAMESPACE[] = CONFIG_DALI2MQTT_NVS_DALI_NAMESPACE;
 static constexpr char NVS_MAP_KEY[] = "addr_map";
 
 DaliDeviceRegistry::DaliDeviceRegistry(DaliBusEngine& busEngine) : m_bus(busEngine) {
@@ -1558,7 +1557,7 @@ void DaliDeviceRegistry::getGroupColorCapabilities(const uint8_t busId, const ui
 }
 
 bool DaliDeviceRegistry::loadAddressMapFromNvs() {
-    NvsHandle nvs(NVS_NAMESPACE, NVS_READONLY);
+    NvsHandle nvs(NVS_DALI_NAMESPACE, NVS_READONLY);
     if (!nvs)
         return false;
 
@@ -1646,7 +1645,7 @@ bool DaliDeviceRegistry::loadAddressMapFromNvs() {
 
 esp_err_t DaliDeviceRegistry::saveAddressMapToNvs() {
     std::lock_guard<std::mutex> nvsLock(m_nvsWriteMutex);
-    const NvsHandle nvs(NVS_NAMESPACE, NVS_READWRITE);
+    const NvsHandle nvs(NVS_DALI_NAMESPACE, NVS_READWRITE);
     if (!nvs)
         return ESP_FAIL;
 

@@ -245,6 +245,12 @@ menu "DALI MQTT Bridge Settings"
             default "dali_reg"
             help
                 Namespace used for storing DALI Maps in NVS.
+
+    config DALI2MQTT_NVS_NAMES_NAMESPACE
+            string "NVS Device Names Namespace"
+            default "dali_names"
+            help
+                Namespace used for storing custom DALI device names in NVS.
     endmenu
 
     menu "Web UI Configuration"

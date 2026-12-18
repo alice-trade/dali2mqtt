@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstdarg>
+#include <cstddef>
 #include <esp_err.h>
 #include <esp_log.h>
 #include <etl/string.h>
@@ -29,6 +30,9 @@ class SyslogService {
     void stop();
 
   private:
+    friend struct SyslogServiceTestPeer;
+
+    static size_t copyNoAnsi(char* dst, size_t dstCap, const char* src, size_t srcLen) noexcept;
     __attribute__((format(printf, 1, 0))) static int syslogVprintfHook(const char* format, va_list args);
     __attribute__((format(printf, 2, 0))) __attribute__((noinline)) static void
     enqueueFormattedLog(SyslogService* inst, const char* format, va_list args);

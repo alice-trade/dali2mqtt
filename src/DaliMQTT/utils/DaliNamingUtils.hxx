@@ -4,8 +4,6 @@
 #ifndef DALIMQTT_DALINAMINGUTILS_HXX
 #define DALIMQTT_DALINAMINGUTILS_HXX
 
-#include "utils/Arena.hxx"
-#include "utils/JsonArenaAllocator.hxx"
 #include "utils/NvsHandle.hxx"
 #include <ArduinoJson.h>
 #include <cstdio>
@@ -14,8 +12,8 @@ namespace daliMQTT::utils {
 
 inline constexpr size_t MAX_NAMES_JSON_SIZE = 3072;
 
-inline bool loadDeviceNames(JsonDocument& outDoc, memory::Arena& arena) {
-    const NvsHandle nvs("dali_names", NVS_READONLY);
+__attribute__((noinline)) inline bool loadDeviceNames(JsonDocument& outDoc, const JsonDocument* filter = nullptr) {
+    const NvsHandle nvs(NVS_NAMES_NAMESPACE, NVS_READONLY);
     if (!nvs)
         return false;
 
@@ -25,25 +23,29 @@ inline bool loadDeviceNames(JsonDocument& outDoc, memory::Arena& arena) {
         return false;
     }
 
-    auto* buf = static_cast<char*>(arena.allocate(reqSize));
-    if (!buf || nvs_get_str(nvs.get(), "names_json", buf, &reqSize) != ESP_OK) {
+    char buf[MAX_NAMES_JSON_SIZE];
+    if (nvs_get_str(nvs.get(), "names_json", buf, &reqSize) != ESP_OK)
         return false;
-    }
 
-    return deserializeJson(outDoc, buf) == DeserializationError::Ok && outDoc.is<JsonObject>();
+    const char* raw = buf;
+    const auto err = filter ? deserializeJson(outDoc, raw, reqSize - 1, DeserializationOption::Filter(*filter))
+                            : deserializeJson(outDoc, raw, reqSize - 1);
+    return err == DeserializationError::Ok && outDoc.is<JsonObject>();
 }
 
-inline bool getDeviceCustomName(const char* longAddrStr, char* outName, const size_t outNameSize,
-                                memory::Arena& arena) {
-    if (!longAddrStr || !outName || outNameSize == 0)
+inline bool getDeviceCustomName(const char* longAddrStr, char* outName, const size_t outNameSize) {
+    if (!outName || outNameSize == 0)
         return false;
 
     outName[0] = '\0';
-    arena.reset();
+    if (!longAddrStr || longAddrStr[0] == '\0')
+        return false;
 
-    memory::JsonArenaAllocator allocator(arena);
-    JsonDocument doc(&allocator);
-    if (loadDeviceNames(doc, arena)) {
+    JsonDocument filter;
+    filter[longAddrStr] = true;
+
+    JsonDocument doc;
+    if (loadDeviceNames(doc, &filter)) {
         if (doc[longAddrStr].is<const char*>()) {
             const char* name = doc[longAddrStr].as<const char*>();
             if (name && name[0] != '\0') {

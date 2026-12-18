@@ -4,7 +4,6 @@
 #include "mqtt/HomeAssistantDiscovery.hxx"
 #include "utils/DaliLongAddrConversions.hxx"
 #include "utils/DaliNamingUtils.hxx"
-#include "utils/JsonArenaAllocator.hxx"
 #include <ArduinoJson.h>
 #include <esp_log.h>
 
@@ -22,11 +21,8 @@ void HomeAssistantDiscovery::publishAll(const ConfigStructure& config) const {
     ESP_LOGI(TAG, "Publishing Home Assistant MQTT Discovery (Prefix: %s)...", config.hassDiscoveryPrefix.c_str());
 
     {
-        std::lock_guard<std::mutex> namesLock(m_namesMutex);
-        m_namesArena.reset();
-        memory::JsonArenaAllocator namesAllocator(m_namesArena);
-        JsonDocument namesDoc(&namesAllocator);
-        if (!utils::loadDeviceNames(namesDoc, m_namesArena)) {
+        JsonDocument namesDoc;
+        if (!utils::loadDeviceNames(namesDoc)) {
             namesDoc.to<JsonObject>();
         }
         const JsonObjectConst namesObj = namesDoc.as<JsonObjectConst>();
@@ -78,8 +74,7 @@ void HomeAssistantDiscovery::publishLight(const ControlGear& gear, const ConfigS
             }
         }
     } else {
-        std::lock_guard<std::mutex> lock(m_namesMutex);
-        hasCustomName = utils::getDeviceCustomName(addrStr.data(), nameBuf, sizeof(nameBuf), m_namesArena);
+        hasCustomName = utils::getDeviceCustomName(addrStr.data(), nameBuf, sizeof(nameBuf));
     }
 
     if (!hasCustomName) {

@@ -45,6 +45,8 @@ class MqttClient {
     inline void setDataCallback(MqttDataCallback cb, void* ctx) noexcept;
 
   private:
+    friend struct MqttClientTestPeer;
+
     static void mqttEventHandler(void* handlerArgs, esp_event_base_t base, int32_t eventId, void* eventData);
     void destroyClientLocked();
 

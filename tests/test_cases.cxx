@@ -1,23 +1,26 @@
 // Copyright (c) 2026 Alice-Trade Inc.
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <unity.h>
+#include "utils/NvsHandle.hxx"
 #include <esp_event.h>
 #include <esp_log.h>
-#include <nvs_flash.h>
-#include <nvs.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <nvs.h>
+#include <nvs_flash.h>
+#include <unity.h>
 
 static constexpr char TAG[] = "TestRunner";
 
 void run_config_store_tests();
 void run_system_services_and_ota_tests();
 void run_dali_frame_and_encoding_tests();
+void run_dali_codec_tests();
 void run_dali_registry_and_engine_tests();
 void run_dali_input_events_tests();
 void run_mqtt_and_bridge_tests();
 void run_mqtt_command_routing_tests();
+void run_arena_allocator_tests();
 void run_wifi_and_system_tests();
 void run_http_stream_tests();
 
@@ -43,6 +46,8 @@ static void unity_test_task(void* pvParameters) {
 
     run_config_store_tests();
     run_system_services_and_ota_tests();
+    run_arena_allocator_tests();
+    run_dali_codec_tests();
     run_dali_registry_and_engine_tests();
     run_dali_frame_and_encoding_tests();
     run_dali_input_events_tests();
@@ -75,8 +80,9 @@ extern "C" void app_main(void) {
     ESP_ERROR_CHECK(ret);
     ESP_ERROR_CHECK(esp_event_loop_create_default());
 
-    erase_namespace("tst_cfg");
-    erase_namespace("tst_reg");
+    erase_namespace(daliMQTT::NVS_CONFIG_NAMESPACE);
+    erase_namespace(daliMQTT::NVS_DALI_NAMESPACE);
+    erase_namespace(daliMQTT::NVS_NAMES_NAMESPACE);
 
     xTaskCreate(unity_test_task, "unity_task", 24576, nullptr, 5, nullptr);
 }

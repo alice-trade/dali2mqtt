@@ -15,12 +15,18 @@ target_sources(${TEST_APP_NAME} PRIVATE
         system/ConfigStore.test.cxx
         system/SystemServices.test.cxx
         dali/DaliFrame.test.cxx
+        dali/RmtCodec.test.cxx
         dali/DaliRegistry.test.cxx
         dali/DaliInputEvents.test.cxx
+        mqtt/MqttPublishSpy.cxx
         mqtt/MqttCommandRouting.test.cxx
         mqtt/MqttBridge.test.cxx
+        utils/Arena.test.cxx
         wifi/WifiSystem.test.cxx
         webui/HttpStream.test.cxx
+)
+target_link_options(${TEST_APP_NAME} PRIVATE
+        -Wl,--wrap=esp_mqtt_client_publish
 )
 target_link_libraries(${TEST_APP_NAME} PRIVATE
         DaliMQTT-Core

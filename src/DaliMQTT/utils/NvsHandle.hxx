@@ -35,4 +35,10 @@ class NvsHandle {
     nvs_handle_t m_handle{0};
 };
 
+namespace daliMQTT {
+inline constexpr char NVS_CONFIG_NAMESPACE[] = CONFIG_DALI2MQTT_NVS_NAMESPACE;
+inline constexpr char NVS_DALI_NAMESPACE[] = CONFIG_DALI2MQTT_NVS_DALI_NAMESPACE;
+inline constexpr char NVS_NAMES_NAMESPACE[] = CONFIG_DALI2MQTT_NVS_NAMES_NAMESPACE;
+} // namespace daliMQTT
+
 #endif // DALIMQTT_NVSHANDLE_HXX

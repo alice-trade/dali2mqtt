@@ -5,6 +5,7 @@
 
 #include "system/ConfigJson.hxx"
 #include "utils/DaliLongAddrConversions.hxx"
+#include "utils/DaliNamingUtils.hxx"
 #include "utils/DaliSensorMath.hxx"
 #include "utils/JsonArenaAllocator.hxx"
 #include "utils/NvsHandle.hxx"
@@ -14,7 +15,6 @@
 #include <esp_system.h>
 #include <esp_timer.h>
 #include <memory>
-#include <new>
 
 namespace daliMQTT {
 
@@ -624,44 +624,38 @@ void MqttBridge::routeIncomingCommand(std::string_view topic, std::string_view p
     }
 }
 
+MqttBridge::ParsedRawFrame MqttBridge::parseRawFrame(const JsonVariantConst v, const uint8_t explicitBits) noexcept {
+    ParsedRawFrame pf{};
+    if (v.is<const char*>()) {
+        std::string_view sv(v.as<const char*>());
+        if (sv.starts_with("0x") || sv.starts_with("0X")) {
+            sv.remove_prefix(2);
+        }
+        const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), pf.data, 16);
+        if (ec == std::errc{} && ptr == sv.data() + sv.size() && !sv.empty() && sv.size() <= 6) {
+            pf.bits = explicitBits ? explicitBits : ((sv.size() > 4 || pf.data > 0xFFFF) ? 24 : 16);
+            pf.valid = true;
+        }
+    } else if (v.is<uint32_t>()) {
+        pf.data = v.as<uint32_t>();
+        if (pf.data <= 0xFFFFFF) {
+            pf.bits = explicitBits ? explicitBits : ((pf.data > 0xFFFF) ? 24 : 16);
+            pf.valid = true;
+        }
+    }
+    if (pf.valid) {
+        pf.valid = (pf.bits == 16 && pf.data <= 0xFFFF) || (pf.bits == 24 && pf.data <= 0xFFFFFF);
+    }
+    return pf;
+}
+
 void MqttBridge::handleRawTxCommand(std::string_view payload) const {
     JsonDocument doc;
     if (deserializeJson(doc, payload.data(), payload.size()) != DeserializationError::Ok) {
         return;
     }
 
-    struct ParsedFrame {
-        uint32_t data{0};
-        uint8_t bits{16};
-        bool valid{false};
-    };
-
-    auto parseFrame = [](JsonVariantConst v, uint8_t explicitBits) -> ParsedFrame {
-        ParsedFrame pf{};
-        if (v.is<const char*>()) {
-            std::string_view sv(v.as<const char*>());
-            if (sv.starts_with("0x") || sv.starts_with("0X")) {
-                sv.remove_prefix(2);
-            }
-            const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), pf.data, 16);
-            if (ec == std::errc{} && ptr == sv.data() + sv.size() && !sv.empty() && sv.size() <= 6) {
-                pf.bits = explicitBits ? explicitBits : ((sv.size() > 4 || pf.data > 0xFFFF) ? 24 : 16);
-                pf.valid = true;
-            }
-        } else if (v.is<uint32_t>()) {
-            pf.data = v.as<uint32_t>();
-            if (pf.data <= 0xFFFFFF) {
-                pf.bits = explicitBits ? explicitBits : ((pf.data > 0xFFFF) ? 24 : 16);
-                pf.valid = true;
-            }
-        }
-        if (pf.valid) {
-            pf.valid = (pf.bits == 16 && pf.data <= 0xFFFF) || (pf.bits == 24 && pf.data <= 0xFFFFFF);
-        }
-        return pf;
-    };
-
-    auto syncState = [this](const ParsedFrame& pf) {
+    auto syncState = [this](const ParsedRawFrame& pf) {
         if (pf.bits == 16) {
             m_daliRegistry.processSnifferFrame(
                 DaliRawFrame{.data = pf.data, .bits = 16, .type = DaliFrameType::Forward16});
@@ -688,7 +682,7 @@ void MqttBridge::handleRawTxCommand(std::string_view payload) const {
             const size_t count = arr.size();
             for (size_t i = 0; i < count; ++i) {
                 const bool isLast = (i + 1 == count);
-                const auto pf = parseFrame(arr[i], isLast ? bits : 0);
+                const auto pf = parseRawFrame(arr[i], isLast ? bits : 0);
                 if (!pf.valid) {
                     res = {.err = ESP_ERR_INVALID_ARG};
                     break;
@@ -702,7 +696,7 @@ void MqttBridge::handleRawTxCommand(std::string_view payload) const {
                 }
             }
         } else {
-            const auto pf = parseFrame(doc_src, bits);
+            const auto pf = parseRawFrame(doc_src, bits);
             if (pf.valid) {
                 res = m_daliBus.sendRawFrame(pf.data, pf.bits, isQuery, twice);
                 if (res.err == ESP_OK && !isQuery) {
@@ -1224,16 +1218,15 @@ void MqttBridge::handleNamesGetCommand() const {
     std::lock_guard<std::mutex> lock(m_arenaMutex);
     m_bridgeArena.reset();
 
-    constexpr size_t MAX_NAMES_SIZE = 3072;
-    auto buf = static_cast<char*>(m_bridgeArena.allocate(MAX_NAMES_SIZE));
+    auto buf = static_cast<char*>(m_bridgeArena.allocate(utils::MAX_NAMES_JSON_SIZE));
     if (!buf)
         return;
 
-    strncpy(buf, "{}", MAX_NAMES_SIZE);
+    strncpy(buf, "{}", utils::MAX_NAMES_JSON_SIZE);
 
-    const NvsHandle nvs("dali_names", NVS_READONLY);
+    const NvsHandle nvs(NVS_NAMES_NAMESPACE, NVS_READONLY);
     if (nvs) {
-        size_t len = MAX_NAMES_SIZE;
+        size_t len = utils::MAX_NAMES_JSON_SIZE;
         nvs_get_str(nvs.get(), "names_json", buf, &len);
     }
 
@@ -1256,84 +1249,83 @@ void MqttBridge::handleNamesSetCommand(std::string_view payload) const {
         std::lock_guard<std::mutex> lock(m_arenaMutex);
         m_bridgeArena.reset();
 
-        memory::JsonArenaAllocator allocator(m_bridgeArena);
-        JsonDocument incoming(&allocator);
-        if (deserializeJson(incoming, payload.data(), payload.size()) != DeserializationError::Ok ||
-            !incoming.is<JsonObject>()) {
+        auto* ioBuf = static_cast<char*>(m_bridgeArena.allocate(utils::MAX_NAMES_JSON_SIZE));
+        if (!ioBuf) {
             publishResult(false);
             return;
         }
 
-        constexpr size_t MAX_NAMES_SIZE = 3072;
-        JsonDocument currentNames(&allocator);
         {
-            const NvsHandle readNvs("dali_names", NVS_READONLY);
-            if (readNvs) {
-                size_t existingLen = 0;
-                const esp_err_t sizeErr = nvs_get_str(readNvs.get(), "names_json", nullptr, &existingLen);
-                if (sizeErr == ESP_OK && existingLen > 1) {
-                    if (existingLen > MAX_NAMES_SIZE) {
-                        ESP_LOGE(TAG, "Stored names_json exceeds max size (%zu bytes)", existingLen);
+            JsonDocument incoming;
+            if (deserializeJson(incoming, payload.data(), payload.size()) != DeserializationError::Ok ||
+                !incoming.is<JsonObject>()) {
+                publishResult(false);
+                return;
+            }
+
+            JsonDocument currentNames;
+            {
+                const NvsHandle readNvs(NVS_NAMES_NAMESPACE, NVS_READONLY);
+                if (readNvs) {
+                    size_t existingLen = 0;
+                    const esp_err_t sizeErr = nvs_get_str(readNvs.get(), "names_json", nullptr, &existingLen);
+                    if (sizeErr == ESP_OK && existingLen > 1) {
+                        if (existingLen > utils::MAX_NAMES_JSON_SIZE) {
+                            ESP_LOGE(TAG, "Stored names_json exceeds max size (%zu bytes)", existingLen);
+                            publishResult(false);
+                            return;
+                        }
+                        if (nvs_get_str(readNvs.get(), "names_json", ioBuf, &existingLen) != ESP_OK) {
+                            ESP_LOGE(TAG, "Failed to read existing names_json from NVS");
+                            publishResult(false);
+                            return;
+                        }
+                        if (deserializeJson(currentNames, static_cast<const char*>(ioBuf)) !=
+                                DeserializationError::Ok ||
+                            !currentNames.is<JsonObject>()) {
+                            ESP_LOGE(TAG, "Failed to parse existing names_json");
+                            publishResult(false);
+                            return;
+                        }
+                    } else if (sizeErr != ESP_ERR_NVS_NOT_FOUND && sizeErr != ESP_OK) {
+                        ESP_LOGE(TAG, "Failed to query names_json size: %s", esp_err_to_name(sizeErr));
                         publishResult(false);
                         return;
                     }
-                    auto* currentRaw = static_cast<char*>(m_bridgeArena.allocate(existingLen));
-                    if (!currentRaw || nvs_get_str(readNvs.get(), "names_json", currentRaw, &existingLen) != ESP_OK) {
-                        ESP_LOGE(TAG, "Failed to read existing names_json from NVS");
-                        publishResult(false);
-                        return;
-                    }
-                    if (deserializeJson(currentNames, currentRaw) != DeserializationError::Ok ||
-                        !currentNames.is<JsonObject>()) {
-                        ESP_LOGE(TAG, "Failed to parse existing names_json");
-                        publishResult(false);
-                        return;
-                    }
-                } else if (sizeErr != ESP_ERR_NVS_NOT_FOUND && sizeErr != ESP_OK) {
-                    ESP_LOGE(TAG, "Failed to query names_json size: %s", esp_err_to_name(sizeErr));
-                    publishResult(false);
-                    return;
                 }
             }
-        }
 
-        if (currentNames.isNull()) {
-            currentNames.to<JsonObject>();
-        }
-
-        for (JsonPair kv : incoming.as<JsonObject>()) {
-            if (kv.value().isNull() || (kv.value().is<const char*>() && kv.value().as<const char*>()[0] == '\0')) {
-                currentNames.remove(kv.key().c_str());
-            } else {
-                currentNames[kv.key()] = kv.value();
+            if (currentNames.isNull()) {
+                currentNames.to<JsonObject>();
             }
+
+            for (JsonPair kv : incoming.as<JsonObject>()) {
+                if (kv.value().isNull() || (kv.value().is<const char*>() && kv.value().as<const char*>()[0] == '\0')) {
+                    currentNames.remove(kv.key().c_str());
+                } else {
+                    currentNames[kv.key()] = kv.value();
+                }
+            }
+
+            if (currentNames.overflowed()) {
+                ESP_LOGE(TAG, "Out of memory while merging device names");
+                publishResult(false);
+                return;
+            }
+
+            const size_t outSize = measureJson(currentNames) + 1;
+            if (outSize > utils::MAX_NAMES_JSON_SIZE) {
+                ESP_LOGE(TAG, "Merged names_json exceeds max size (%zu > %zu)", outSize, utils::MAX_NAMES_JSON_SIZE);
+                publishResult(false);
+                return;
+            }
+
+            serializeJson(currentNames, ioBuf, utils::MAX_NAMES_JSON_SIZE);
         }
 
-        if (currentNames.overflowed()) {
-            ESP_LOGE(TAG, "Arena overflow while merging device names");
-            publishResult(false);
-            return;
-        }
-
-        const size_t outSize = measureJson(currentNames) + 1;
-        if (outSize > MAX_NAMES_SIZE) {
-            ESP_LOGE(TAG, "Merged names_json exceeds max size (%zu > %zu)", outSize, MAX_NAMES_SIZE);
-            publishResult(false);
-            return;
-        }
-
-        const auto outBuf = static_cast<char*>(m_bridgeArena.allocate(outSize));
-        if (!outBuf) {
-            ESP_LOGE(TAG, "Failed to allocate output buffer (%zu bytes) for names_json", outSize);
-            publishResult(false);
-            return;
-        }
-
-        serializeJson(currentNames, outBuf, outSize);
-
-        const NvsHandle writeNvs("dali_names", NVS_READWRITE);
+        const NvsHandle writeNvs(NVS_NAMES_NAMESPACE, NVS_READWRITE);
         if (writeNvs) {
-            err = nvs_set_str(writeNvs.get(), "names_json", outBuf);
+            err = nvs_set_str(writeNvs.get(), "names_json", ioBuf);
             if (err == ESP_OK) {
                 err = nvs_commit(writeNvs.get());
             }
