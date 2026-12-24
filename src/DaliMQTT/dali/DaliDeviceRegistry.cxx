@@ -376,14 +376,12 @@ esp_err_t DaliDeviceRegistry::setBrightness(const DaliLongAddress_t longAddr, co
         {
             std::lock_guard<std::mutex> lock(m_registryMutex);
             for (auto& dev : m_devices) {
-                if (getIdentity(dev).longAddress == longAddr) {
-                    if (auto* gear = etl::get_if<ControlGear>(&dev)) {
-                        gear->currentLevel = safeLevel;
-                        if (safeLevel > 0)
-                            gear->lastLevel = safeLevel;
-                        copyGear = *gear;
-                        found = true;
-                    }
+                if (auto* gear = etl::get_if<ControlGear>(&dev); gear && gear->longAddress == longAddr) {
+                    gear->currentLevel = safeLevel;
+                    if (safeLevel > 0)
+                        gear->lastLevel = safeLevel;
+                    copyGear = *gear;
+                    found = true;
                     break;
                 }
             }
@@ -407,12 +405,10 @@ esp_err_t DaliDeviceRegistry::setPower(const DaliLongAddress_t longAddr, const b
             {
                 std::lock_guard<std::mutex> lock(m_registryMutex);
                 for (auto& dev : m_devices) {
-                    if (getIdentity(dev).longAddress == longAddr) {
-                        if (auto* gear = etl::get_if<ControlGear>(&dev)) {
-                            gear->currentLevel = 0;
-                            copyGear = *gear;
-                            found = true;
-                        }
+                    if (auto* gear = etl::get_if<ControlGear>(&dev); gear && gear->longAddress == longAddr) {
+                        gear->currentLevel = 0;
+                        copyGear = *gear;
+                        found = true;
                         break;
                     }
                 }
@@ -426,13 +422,11 @@ esp_err_t DaliDeviceRegistry::setPower(const DaliLongAddress_t longAddr, const b
     uint8_t restoreLevel = 254;
     {
         std::lock_guard<std::mutex> lock(m_registryMutex);
-        const auto it = std::ranges::find_if(
-            m_devices, [longAddr](const auto& dev) { return getIdentity(dev).longAddress == longAddr; });
-
-        if (it != m_devices.end()) {
-            if (const auto* gear = etl::get_if<ControlGear>(&(*it))) {
+        for (const auto& dev : m_devices) {
+            if (const auto* gear = etl::get_if<ControlGear>(&dev); gear && gear->longAddress == longAddr) {
                 const uint8_t fallback = std::clamp<uint8_t>(gear->maxLevel, 1, 254);
                 restoreLevel = (gear->lastLevel > 0 && gear->lastLevel <= 254) ? gear->lastLevel : fallback;
+                break;
             }
         }
     }
@@ -527,15 +521,13 @@ esp_err_t DaliDeviceRegistry::setColorTemp(const DaliLongAddress_t longAddr, con
     {
         std::lock_guard<std::mutex> lock(m_registryMutex);
         for (auto& dev : m_devices) {
-            if (getIdentity(dev).longAddress == longAddr) {
-                if (auto* gear = etl::get_if<ControlGear>(&dev)) {
-                    if (!gear->color.has_value())
-                        gear->color = ColorFeatures();
-                    gear->color->currentTc = mireds;
-                    gear->color->activeMode = DaliColorMode::Tc;
-                    copyGear = *gear;
-                    found = true;
-                }
+            if (auto* gear = etl::get_if<ControlGear>(&dev); gear && gear->longAddress == longAddr) {
+                if (!gear->color.has_value())
+                    gear->color = ColorFeatures();
+                gear->color->currentTc = mireds;
+                gear->color->activeMode = DaliColorMode::Tc;
+                copyGear = *gear;
+                found = true;
                 break;
             }
         }
@@ -562,18 +554,16 @@ esp_err_t DaliDeviceRegistry::setColor(const DaliLongAddress_t longAddr, const u
     {
         std::lock_guard lock(m_registryMutex);
         for (auto& dev : m_devices) {
-            if (getIdentity(dev).longAddress == longAddr) {
-                if (auto* gear = etl::get_if<ControlGear>(&dev)) {
-                    if (!gear->color.has_value())
-                        gear->color = ColorFeatures();
-                    gear->color->currentRgb = DaliRGB{r, g, b, w};
-                    gear->color->activeMode =
-                        (gear->color->rgbChannels >= 4) || (gear->color->rgbChannels == 0 && w.has_value())
-                            ? DaliColorMode::Rgbw
-                            : DaliColorMode::Rgb;
-                    copyGear = *gear;
-                    found = true;
-                }
+            if (auto* gear = etl::get_if<ControlGear>(&dev); gear && gear->longAddress == longAddr) {
+                if (!gear->color.has_value())
+                    gear->color = ColorFeatures();
+                gear->color->currentRgb = DaliRGB{r, g, b, w};
+                gear->color->activeMode =
+                    (gear->color->rgbChannels >= 4) || (gear->color->rgbChannels == 0 && w.has_value())
+                        ? DaliColorMode::Rgbw
+                        : DaliColorMode::Rgb;
+                copyGear = *gear;
+                found = true;
                 break;
             }
         }
@@ -754,15 +744,39 @@ esp_err_t DaliDeviceRegistry::setDeviceGroupMembership(const DaliLongAddress_t l
     if (!intAddrOpt)
         return ESP_ERR_NOT_FOUND;
 
+    if (assigned) {
+        std::lock_guard<std::mutex> lock(m_registryMutex);
+        if (m_groupAssignments.full() && !m_groupAssignments.contains(longAddr)) {
+            ESP_LOGE(TAG, "Group assignments map is full, cannot assign 0x%06lX", static_cast<unsigned long>(longAddr));
+            return ESP_ERR_NO_MEM;
+        }
+    }
+
     const uint8_t shortAddr = intAddrOpt->shortAddr();
     const auto opcode = assigned ? static_cast<OpCode>(0x60 + groupId) : static_cast<OpCode>(0x70 + groupId);
 
     const esp_err_t err = m_bus.sendGearCommand(DaliAddressType::Short, shortAddr, opcode, true);
     if (err == ESP_OK) {
         std::lock_guard<std::mutex> lock(m_registryMutex);
-        m_groupAssignments[longAddr].set(groupId, assigned);
-        m_nvsDirty = true;
-        m_lastNvsDirtyTsMs = esp_timer_get_time() / 1000;
+        bool changed = false;
+        if (auto it = m_groupAssignments.find(longAddr); it != m_groupAssignments.end()) {
+            if (it->second.test(groupId) != assigned) {
+                it->second.set(groupId, assigned);
+                changed = true;
+            }
+        } else if (assigned) {
+            if (m_groupAssignments.full()) {
+                ESP_LOGE(TAG, "Group assignments map is full, cannot store 0x%06lX",
+                         static_cast<unsigned long>(longAddr));
+                return ESP_ERR_NO_MEM;
+            }
+            m_groupAssignments[longAddr].set(groupId, true);
+            changed = true;
+        }
+        if (changed) {
+            m_nvsDirty = true;
+            m_lastNvsDirtyTsMs = esp_timer_get_time() / 1000;
+        }
     }
     return err;
 }

@@ -63,6 +63,7 @@ esp_err_t MqttClient::init(const ConfigStructure& config) {
     esp_mqtt_client_config_t mqttCfg{};
     mqttCfg.session.protocol_ver = MQTT_PROTOCOL_V_3_1_1;
     mqttCfg.buffer.size = 2048;
+    mqttCfg.buffer.out_size = 4096;
     mqttCfg.broker.address.uri = config.mqttUri.c_str();
     mqttCfg.credentials.client_id = config.clientId.c_str();
 
@@ -173,12 +174,9 @@ void MqttClient::mqttEventHandler(void* handlerArgs, esp_event_base_t, int32_t e
         break;
 
     case MQTT_EVENT_DATA:
-        if (self->m_dataCb && event->topic && (event->data || event->data_len == 0)) {
-            if (event->current_data_offset == 0 && event->data_len == event->total_data_len) {
-                self->m_dataCb(event->topic, event->topic_len, event->data, event->data_len, self->m_dataCtx);
-            } else {
-                ESP_LOGW(TAG, "Ignored fragmented MQTT message (%d/%d bytes)", event->data_len, event->total_data_len);
-            }
+        if (self->m_dataCb && (event->data || event->data_len == 0)) {
+            self->m_dataCb(event->topic, event->topic_len, event->data, event->data_len, event->current_data_offset,
+                           event->total_data_len, self->m_dataCtx);
         }
         break;
 

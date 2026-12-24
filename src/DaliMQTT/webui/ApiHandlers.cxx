@@ -735,37 +735,48 @@ esp_err_t ApiHandlers::setDaliNames(httpd_req_t* req) {
 }
 
 esp_err_t ApiHandlers::getDaliGroups(httpd_req_t* req) {
-    auto* ctx = static_cast<ApiContext*>(req->user_ctx);
+    const auto* ctx = static_cast<const ApiContext*>(req->user_ctx);
     if (checkAuth(req, ctx) != ESP_OK)
         return ESP_FAIL;
 
     const auto assignments = ctx->daliRegistry.getGroupAssignments();
 
-    std::lock_guard<std::mutex> lock(ctx->arenaMutex);
-    ctx->arena.reset();
-
-    memory::JsonArenaAllocator allocator(ctx->arena);
-    JsonDocument doc(&allocator);
-
-    for (const auto& [longAddr, groups] : assignments) {
-        const auto laStr = utils::longAddressToString(longAddr);
-        auto grpArr = doc[laStr.data()].to<JsonArray>();
-        for (int i = 0; i < 16; ++i) {
-            if (groups.test(i))
-                grpArr.add(i);
-        }
-    }
-
-    const size_t neededSize = measureJson(doc) + 1;
-    auto* buf = static_cast<char*>(ctx->arena.allocate(neededSize));
-    if (!buf) {
-        httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Arena out of memory");
-        return ESP_FAIL;
-    }
-
-    serializeJson(doc, buf, neededSize);
     httpd_resp_set_type(req, "application/json");
-    httpd_resp_send(req, buf, HTTPD_RESP_USE_STRLEN);
+    HttpChunkStream stream{.req = req};
+
+    stream.write('{');
+    bool firstDevice = true;
+    for (const auto& [longAddr, groups] : assignments) {
+        if (!firstDevice) {
+            stream.write(',');
+        }
+        firstDevice = false;
+
+        const auto laStr = utils::longAddressToString(longAddr);
+        char entryBuf[64];
+        size_t pos = 0;
+        int n = snprintf(entryBuf, sizeof(entryBuf), R"("%s":[)", laStr.data());
+        if (n <= 0 || static_cast<size_t>(n) >= sizeof(entryBuf))
+            continue;
+        pos = static_cast<size_t>(n);
+
+        bool firstGroup = true;
+        for (int i = 0; i < 16; ++i) {
+            if (groups.test(i)) {
+                n = snprintf(entryBuf + pos, sizeof(entryBuf) - pos, "%s%d", firstGroup ? "" : ",", i);
+                if (n > 0 && static_cast<size_t>(n) < sizeof(entryBuf) - pos)
+                    pos += static_cast<size_t>(n);
+                firstGroup = false;
+            }
+        }
+        if (pos < sizeof(entryBuf))
+            entryBuf[pos++] = ']';
+        stream.write(reinterpret_cast<const uint8_t*>(entryBuf), pos);
+    }
+
+    stream.write('}');
+    stream.flush();
+    httpd_resp_send_chunk(req, nullptr, 0);
     return ESP_OK;
 }
 

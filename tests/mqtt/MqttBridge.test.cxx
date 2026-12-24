@@ -68,10 +68,16 @@ static void test_mqtt_bridge_queue_bounds() {
     longTopic[sizeof(longTopic) - 1] = '\0';
     TEST_ASSERT_FALSE(bridge.enqueueIncomingMessage(longTopic, strlen(longTopic), payload, strlen(payload)));
 
-    char longPayload[1400];
-    memset(longPayload, 'x', sizeof(longPayload));
-    longPayload[sizeof(longPayload) - 1] = '\0';
-    TEST_ASSERT_FALSE(bridge.enqueueIncomingMessage(topic, strlen(topic), longPayload, strlen(longPayload)));
+    auto largePayload = std::make_unique<char[]>(3072);
+    memset(largePayload.get(), 'x', 3071);
+    largePayload[3071] = '\0';
+    TEST_ASSERT_TRUE(bridge.enqueueIncomingMessage(topic, strlen(topic), largePayload.get(), 3071));
+
+    auto oversizedPayload = std::make_unique<char[]>(MqttIncomingMessage::MAX_PAYLOAD_LEN + 16);
+    memset(oversizedPayload.get(), 'x', MqttIncomingMessage::MAX_PAYLOAD_LEN + 15);
+    oversizedPayload[MqttIncomingMessage::MAX_PAYLOAD_LEN + 15] = '\0';
+    TEST_ASSERT_FALSE(bridge.enqueueIncomingMessage(topic, strlen(topic), oversizedPayload.get(),
+                                                    static_cast<int>(MqttIncomingMessage::MAX_PAYLOAD_LEN + 1)));
 
     TEST_ASSERT_FALSE(bridge.enqueueIncomingMessage(nullptr, 0, nullptr, 0));
 }

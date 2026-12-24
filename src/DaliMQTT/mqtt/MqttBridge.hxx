@@ -14,9 +14,11 @@
 #include "system/OtaService.hxx"
 #include "utils/Arena.hxx"
 #include <ArduinoJson.h>
+#include <cstddef>
 #include <etl/string.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
+#include <freertos/ringbuf.h>
 #include <freertos/task.h>
 #include <string_view>
 #include <type_traits>
@@ -25,7 +27,11 @@ namespace daliMQTT {
 
 class MqttBridge {
   public:
-    static constexpr size_t CMD_QUEUE_CAPACITY = 16;
+    static constexpr size_t CMD_RINGBUF_SIZE = 10240;
+    static_assert(sizeof(MqttIncomingMessage) + MqttIncomingMessage::MAX_TOPIC_LEN + 1U +
+                          MqttIncomingMessage::MAX_PAYLOAD_LEN + 1U <=
+                      (CMD_RINGBUF_SIZE / 2U) - 8U,
+                  "CMD_RINGBUF_SIZE too small for max NOSPLIT MQTT message");
 
     MqttBridge(MqttClient& mqtt, DaliDeviceRegistry& daliRegistry, DaliBusEngine& daliBus, ConfigStore& config,
                OtaService& ota, const NetworkPlatform& network);
@@ -83,7 +89,11 @@ class MqttBridge {
     static_assert(std::is_trivially_copyable_v<DaliBridgeEvent>,
                   "DaliBridgeEvent must be trivially copyable for FreeRTOS queue");
     static void onMqttConnectedBridge(void* ctx);
-    static void onMqttDataReceivedBridge(const char* topic, int tLen, const char* data, int dLen, void* ctx);
+    static void onMqttDataReceivedBridge(const char* topic, int tLen, const char* data, int dLen, int offset,
+                                         int totalLen, void* ctx);
+    void handleIncomingFragment(const char* topic, int topicLen, const char* data, int dataLen, int offset,
+                                int totalLen);
+    void abortPendingRx() noexcept;
 
     static void onDaliDeviceStateChanged(const DeviceStateChangeEvent& event, void* ctx);
     static void onDaliGroupStateChanged(const GroupStateChangeEvent& event, void* ctx);
@@ -148,16 +158,21 @@ class MqttBridge {
 
     mutable std::mutex m_arenaMutex{};
     mutable memory::StaticArena<10240> m_bridgeArena{};
-    mutable MqttIncomingMessage m_currentMsg{};
     mutable std::atomic<bool> m_replayInProgress{false};
     mutable std::atomic<bool> m_initialSyncPending{false};
 
     etl::string<64> m_baseTopic{"dali_bridge"};
-    QueueHandle_t m_cmdQueue{nullptr};
+    alignas(std::max_align_t) uint8_t m_cmdRingStorage[CMD_RINGBUF_SIZE]{};
+    StaticRingbuffer_t m_cmdRingStruct{};
+    RingbufHandle_t m_cmdRingBuf{nullptr};
+    void* m_pendingRxRaw{nullptr};
+    uint16_t m_pendingRxTopicLen{0};
+    uint16_t m_pendingRxTotalLen{0};
+    uint16_t m_pendingRxReceived{0};
     std::atomic<TaskHandle_t> m_taskHandle{nullptr};
     std::atomic<bool> m_running{false};
 
-    static constexpr size_t BRIDGE_TASK_STACK_SIZE = 8192 / sizeof(StackType_t);
+    static constexpr size_t BRIDGE_TASK_STACK_SIZE = 10240 / sizeof(StackType_t);
     StackType_t m_bridgeTaskStack[BRIDGE_TASK_STACK_SIZE]{};
     StaticTask_t m_bridgeTaskBuffer{};
 };

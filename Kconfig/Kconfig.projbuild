@@ -282,7 +282,18 @@ menu "DALI MQTT Bridge Settings"
                 Default password for Web UI HTTP Basic Authentication. Used if not in NVS.
     endmenu
 
-    menu "Syslog Configuration"
+    menu "System Configuration"
+
+        config DALI2MQTT_RESET_BUTTON_GPIO
+                int "Factory Reset Button GPIO Pin"
+                default -1 if IDF_TARGET_ESP32C6 && DALI2MQTT_NET_ETHERNET && DALI2MQTT_ETH_TYPE_SPI_W5500
+                default 9 if IDF_TARGET_ESP32C6
+                default 0
+                range -1 48
+                help
+                    Active-low GPIO pin for hardware factory reset (hold 5s).
+                    Defaults to GPIO 9 on ESP32-C6 and GPIO 0 on ESP32/S2/S3. Set to -1 to disable.
+
 
         config DALI2MQTT_SYSLOG_ENABLED_BY_DEFAULT
                 bool "Enable Syslog logging by default"

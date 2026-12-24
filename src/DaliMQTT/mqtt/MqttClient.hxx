@@ -18,7 +18,8 @@ enum class MqttStatus : uint8_t { Disconnected, Connecting, Connected };
 
 using MqttConnectedCallback = void (*)(void* userCtx);
 using MqttDisconnectedCallback = void (*)(void* userCtx);
-using MqttDataCallback = void (*)(const char* topic, int topicLen, const char* data, int dataLen, void* userCtx);
+using MqttDataCallback = void (*)(const char* topic, int topicLen, const char* data, int dataLen, int offset,
+                                  int totalLen, void* userCtx);
 
 class MqttClient {
   public:

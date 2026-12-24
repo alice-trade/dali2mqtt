@@ -124,7 +124,8 @@ class DaliDeviceRegistry {
     [[nodiscard]] inline std::optional<DaliDevice> getDeviceAt(size_t index) const noexcept;
     void getGroupColorCapabilities(uint8_t busId, uint8_t groupId, bool& supportsTc, bool& supportsRgb,
                                    bool& supportsRgbw) const;
-    [[nodiscard]] inline std::optional<DaliInternalAddr> getInternalAddress(DaliLongAddress_t longAddr) const;
+    [[nodiscard]] inline std::optional<DaliInternalAddr> getInternalAddress(DaliLongAddress_t longAddr,
+                                                                            bool isInput = false) const;
     [[nodiscard]] inline std::optional<DaliLongAddress_t> getLongAddress(DaliInternalAddr internalAddr,
                                                                          bool isInput = false) const;
     [[nodiscard]] inline std::optional<uint8_t> getLastLevel(DaliLongAddress_t longAddr) const;

@@ -34,6 +34,18 @@ esp_err_t SystemControls::init(const gpio_num_t bootButtonPin) {
     }
     m_buttonPin = bootButtonPin;
 
+    if (m_buttonPin == GPIO_NUM_NC || static_cast<int>(m_buttonPin) < 0) {
+        m_buttonPin = GPIO_NUM_NC;
+        ESP_LOGI(TAG, "Hardware Reset Button disabled");
+        return ESP_OK;
+    }
+
+    if (!GPIO_IS_VALID_GPIO(m_buttonPin)) {
+        ESP_LOGE(TAG, "Invalid reset button GPIO: %d", static_cast<int>(m_buttonPin));
+        m_buttonPin = GPIO_NUM_NC;
+        return ESP_ERR_INVALID_ARG;
+    }
+
     m_resetTimer = xTimerCreate("btn_poll_tmr", pdMS_TO_TICKS(100), pdTRUE, this, onButtonHeldTimer);
     if (!m_resetTimer) {
         return ESP_ERR_NO_MEM;
@@ -45,9 +57,17 @@ esp_err_t SystemControls::init(const gpio_num_t bootButtonPin) {
     ioConf.pin_bit_mask = (1ULL << m_buttonPin);
     ioConf.pull_up_en = GPIO_PULLUP_ENABLE;
     ioConf.pull_down_en = GPIO_PULLDOWN_DISABLE;
-    gpio_config(&ioConf);
+    esp_err_t err = gpio_config(&ioConf);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to configure reset button GPIO %d: %s", static_cast<int>(m_buttonPin),
+                 esp_err_to_name(err));
+        xTimerDelete(m_resetTimer, 0);
+        m_resetTimer = nullptr;
+        m_buttonPin = GPIO_NUM_NC;
+        return err;
+    }
 
-    esp_err_t err = gpio_install_isr_service(0);
+    err = gpio_install_isr_service(0);
     if (err != ESP_OK && err != ESP_ERR_INVALID_STATE) {
         xTimerDelete(m_resetTimer, 0);
         m_resetTimer = nullptr;

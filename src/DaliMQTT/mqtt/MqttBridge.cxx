@@ -71,14 +71,15 @@ MqttBridge::MqttBridge(MqttClient& mqtt, DaliDeviceRegistry& daliRegistry, DaliB
                        OtaService& ota, const NetworkPlatform& network)
     : m_mqtt(mqtt), m_daliRegistry(daliRegistry), m_daliBus(daliBus), m_config(config), m_ota(ota), m_network(network),
       m_discovery(m_mqtt, m_daliRegistry) {
-    m_cmdQueue = xQueueCreate(CMD_QUEUE_CAPACITY, sizeof(MqttIncomingMessage));
+    m_cmdRingBuf = xRingbufferCreateStatic(CMD_RINGBUF_SIZE, RINGBUF_TYPE_NOSPLIT, m_cmdRingStorage, &m_cmdRingStruct);
     m_daliEventsQueue = xQueueCreate(32, sizeof(DaliBridgeEvent));
 }
 
 MqttBridge::~MqttBridge() {
     stop();
-    if (m_cmdQueue)
-        vQueueDelete(m_cmdQueue);
+    if (m_cmdRingBuf) {
+        vRingbufferDelete(m_cmdRingBuf);
+    }
     if (m_daliEventsQueue)
         vQueueDelete(m_daliEventsQueue);
     if (m_rawMonitorQueue)
@@ -86,6 +87,10 @@ MqttBridge::~MqttBridge() {
 }
 
 esp_err_t MqttBridge::start() {
+    if (m_running.load(std::memory_order_acquire)) {
+        return ESP_OK;
+    }
+
     const auto cfg = m_config.get();
     m_baseTopic = cfg->mqttBaseTopic;
 
@@ -100,6 +105,7 @@ esp_err_t MqttBridge::start() {
         m_daliBus.setRawSnifferCallback(&onRawBusFrameObserved, this);
     }
 
+    abortPendingRx();
     m_ota.setProgressCallback(&onOtaProgressChanged, this);
     m_mqtt.setConnectedCallback(&onMqttConnectedBridge, this);
     m_mqtt.setDataCallback(&onMqttDataReceivedBridge, this);
@@ -149,8 +155,9 @@ void MqttBridge::publishHomeAssistantDiscovery() const {
 }
 
 void MqttBridge::onMqttConnectedBridge(void* ctx) {
-    const auto* self = static_cast<MqttBridge*>(ctx);
+    auto* self = static_cast<MqttBridge*>(ctx);
     const auto cfg = self->m_config.get();
+    self->abortPendingRx();
 
     char avTopic[128];
     snprintf(avTopic, sizeof(avTopic), "%s%s", self->m_baseTopic.c_str(), CONFIG_DALI2MQTT_MQTT_AVAILABILITY_TOPIC);
@@ -215,9 +222,92 @@ void MqttBridge::onMqttConnectedBridge(void* ctx) {
     self->m_initialSyncPending.store(true, std::memory_order_release);
 }
 
-void MqttBridge::onMqttDataReceivedBridge(const char* topic, const int tLen, const char* data, int dLen, void* ctx) {
-    const auto* self = static_cast<MqttBridge*>(ctx);
-    self->enqueueIncomingMessage(topic, tLen, data, dLen);
+void MqttBridge::abortPendingRx() noexcept {
+    if (!m_pendingRxRaw) {
+        return;
+    }
+    constexpr MqttIncomingMessage emptyHdr{};
+    memcpy(m_pendingRxRaw, &emptyHdr, sizeof(emptyHdr));
+    xRingbufferSendComplete(m_cmdRingBuf, m_pendingRxRaw);
+    m_pendingRxRaw = nullptr;
+    m_pendingRxTopicLen = 0;
+    m_pendingRxTotalLen = 0;
+    m_pendingRxReceived = 0;
+}
+
+void MqttBridge::handleIncomingFragment(const char* topic, const int topicLen, const char* data, const int dataLen,
+                                        const int offset, const int totalLen) {
+    const bool isContinuation = (offset > 0) || (topicLen == 0);
+    if (!m_pendingRxRaw && isContinuation) {
+        return;
+    }
+
+    if (!isContinuation && offset == 0 && dataLen == totalLen) {
+        abortPendingRx();
+        enqueueIncomingMessage(topic, topicLen, data, dataLen);
+        return;
+    }
+
+    if (!isContinuation) {
+        abortPendingRx();
+        if (!m_cmdRingBuf || !topic || topicLen <= 0 ||
+            topicLen > static_cast<int>(MqttIncomingMessage::MAX_TOPIC_LEN) || offset != 0 || totalLen <= 0 ||
+            totalLen > static_cast<int>(MqttIncomingMessage::MAX_PAYLOAD_LEN) || dataLen < 0 || dataLen > totalLen ||
+            (dataLen > 0 && !data)) {
+            ESP_LOGW(TAG, "Dropped oversized or invalid fragmented MQTT message (topic=%d, total=%d bytes)", topicLen,
+                     totalLen);
+            return;
+        }
+
+        const size_t totalBytes =
+            sizeof(MqttIncomingMessage) + static_cast<size_t>(topicLen) + 1U + static_cast<size_t>(totalLen) + 1U;
+        void* raw = nullptr;
+        if (xRingbufferSendAcquire(m_cmdRingBuf, &raw, totalBytes, pdMS_TO_TICKS(100)) != pdTRUE || !raw) {
+            ESP_LOGW(TAG, "Command ringbuf full, dropped fragmented MQTT message (%d bytes)", totalLen);
+            return;
+        }
+
+        auto* topicDst = static_cast<char*>(raw) + sizeof(MqttIncomingMessage);
+        memcpy(topicDst, topic, static_cast<size_t>(topicLen));
+        topicDst[topicLen] = '\0';
+
+        m_pendingRxRaw = raw;
+        m_pendingRxTopicLen = static_cast<uint16_t>(topicLen);
+        m_pendingRxTotalLen = static_cast<uint16_t>(totalLen);
+        m_pendingRxReceived = 0;
+    }
+
+    if (!m_pendingRxRaw || totalLen != static_cast<int>(m_pendingRxTotalLen) ||
+        offset != static_cast<int>(m_pendingRxReceived) || dataLen < 0 || dataLen > totalLen - offset ||
+        (dataLen > 0 && !data)) {
+        ESP_LOGW(TAG, "Malformed MQTT fragment (offset=%d, len=%d, expected=%u/%u)", offset, dataLen,
+                 static_cast<unsigned>(m_pendingRxReceived), static_cast<unsigned>(m_pendingRxTotalLen));
+        abortPendingRx();
+        return;
+    }
+
+    auto* payloadDst = static_cast<char*>(m_pendingRxRaw) + sizeof(MqttIncomingMessage) + m_pendingRxTopicLen + 1U;
+    if (dataLen > 0) {
+        memcpy(payloadDst + offset, data, static_cast<size_t>(dataLen));
+        m_pendingRxReceived = static_cast<uint16_t>(m_pendingRxReceived + dataLen);
+    }
+
+    if (m_pendingRxReceived == m_pendingRxTotalLen) {
+        payloadDst[m_pendingRxTotalLen] = '\0';
+        const MqttIncomingMessage hdr{.topicLen = m_pendingRxTopicLen, .payloadLen = m_pendingRxTotalLen};
+        memcpy(m_pendingRxRaw, &hdr, sizeof(hdr));
+        xRingbufferSendComplete(m_cmdRingBuf, m_pendingRxRaw);
+        m_pendingRxRaw = nullptr;
+        m_pendingRxTopicLen = 0;
+        m_pendingRxTotalLen = 0;
+        m_pendingRxReceived = 0;
+    }
+}
+
+void MqttBridge::onMqttDataReceivedBridge(const char* topic, const int tLen, const char* data, const int dLen,
+                                          const int offset, const int totalLen, void* ctx) {
+    auto* self = static_cast<MqttBridge*>(ctx);
+    self->handleIncomingFragment(topic, tLen, data, dLen, offset, totalLen);
 }
 
 void MqttBridge::onDaliDeviceStateChanged(const DeviceStateChangeEvent& event, void* ctx) {
@@ -441,11 +531,21 @@ void MqttBridge::bridgeWorkerLoop() {
             replayAllCachedStates();
         }
 
-        if (xQueueReceive(m_cmdQueue, &m_currentMsg, pdMS_TO_TICKS(10)) == pdTRUE) {
-            const std::string_view topic(m_currentMsg.topic, m_currentMsg.topicLen);
-            const std::string_view payload(m_currentMsg.payload, m_currentMsg.payloadLen);
-
-            routeIncomingCommand(topic, payload);
+        size_t itemSize = 0;
+        if (void* raw = xRingbufferReceive(m_cmdRingBuf, &itemSize, pdMS_TO_TICKS(10))) {
+            if (itemSize >= sizeof(MqttIncomingMessage)) {
+                MqttIncomingMessage hdr{};
+                memcpy(&hdr, raw, sizeof(hdr));
+                const size_t expectedSize =
+                    sizeof(hdr) + static_cast<size_t>(hdr.topicLen) + 1U + static_cast<size_t>(hdr.payloadLen) + 1U;
+                if (hdr.topicLen > 0 && itemSize >= expectedSize) {
+                    const auto* base = static_cast<const char*>(raw) + sizeof(hdr);
+                    const std::string_view topic(base, hdr.topicLen);
+                    const std::string_view payload(base + hdr.topicLen + 1U, hdr.payloadLen);
+                    routeIncomingCommand(topic, payload);
+                }
+            }
+            vRingbufferReturnItem(m_cmdRingBuf, raw);
         }
 
         while (xQueueReceive(m_daliEventsQueue, &daliEv, 0) == pdTRUE) {
@@ -884,32 +984,57 @@ void MqttBridge::handleGroupConfigGetCommand() const {
     std::lock_guard<std::mutex> lock(m_arenaMutex);
     m_bridgeArena.reset();
 
-    memory::JsonArenaAllocator allocator(m_bridgeArena);
-    JsonDocument doc(&allocator);
+    constexpr size_t BUF_CAP = 4096;
+    auto* outBuf = static_cast<char*>(m_bridgeArena.allocate(BUF_CAP));
+    if (!outBuf) {
+        ESP_LOGE(TAG, "Failed to allocate %zu bytes for group config response in Arena", BUF_CAP);
+        return;
+    }
 
+    size_t pos = 0;
+    bool truncated = false;
+    outBuf[pos++] = '{';
+
+    bool firstDevice = true;
     m_daliRegistry.forEachGroupAssignment([&](const DaliLongAddress_t longAddr, const GroupMask& groups) {
+        if (truncated)
+            return;
+
         const auto laStr = utils::longAddressToString(longAddr);
-        auto grpArr = doc[laStr.data()].to<JsonArray>();
+        int n = snprintf(outBuf + pos, BUF_CAP - pos, R"(%s"%s":[)", firstDevice ? "" : ",", laStr.data());
+        if (n < 0 || static_cast<size_t>(n) >= BUF_CAP - pos) {
+            truncated = true;
+            return;
+        }
+        pos += static_cast<size_t>(n);
+        firstDevice = false;
+
+        bool firstGroup = true;
         for (int i = 0; i < 16; ++i) {
             if (groups.test(i)) {
-                grpArr.add(i);
+                n = snprintf(outBuf + pos, BUF_CAP - pos, "%s%d", firstGroup ? "" : ",", i);
+                if (n < 0 || static_cast<size_t>(n) >= BUF_CAP - pos) {
+                    truncated = true;
+                    return;
+                }
+                pos += static_cast<size_t>(n);
+                firstGroup = false;
             }
         }
+
+        if (pos + 2 >= BUF_CAP) {
+            truncated = true;
+            return;
+        }
+        outBuf[pos++] = ']';
     });
 
-    if (doc.overflowed()) {
-        ESP_LOGE(TAG, "Arena overflow while serializing group assignments");
+    if (truncated || pos + 1 >= BUF_CAP) {
+        ESP_LOGE(TAG, "Group config response exceeded %zu-byte buffer", BUF_CAP);
         return;
     }
-
-    const size_t jsonSize = measureJson(doc) + 1;
-    auto* outBuf = static_cast<char*>(m_bridgeArena.allocate(jsonSize));
-    if (!outBuf) {
-        ESP_LOGE(TAG, "Failed to allocate %zu bytes for group config response in Arena", jsonSize);
-        return;
-    }
-
-    serializeJson(doc, outBuf, jsonSize);
+    outBuf[pos++] = '}';
+    outBuf[pos] = '\0';
 
     char resTopic[128];
     snprintf(resTopic, sizeof(resTopic), "%s/config/group/get/response", m_baseTopic.c_str());
@@ -944,10 +1069,8 @@ void MqttBridge::handleGroupConfigCommand(std::string_view payload) const {
 
     if (m_daliRegistry.setDeviceGroupMembership(*longAddrOpt, group, assigned) == ESP_OK) {
         const auto assignments = m_daliRegistry.getGroupAssignments();
-        auto it = assignments.find(*longAddrOpt);
-        if (it != assignments.end()) {
-            publishDeviceGroups(*longAddrOpt, it->second);
-        }
+        const auto it = assignments.find(*longAddrOpt);
+        publishDeviceGroups(*longAddrOpt, (it != assignments.end()) ? it->second : GroupMask{});
     }
 }
 

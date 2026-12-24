@@ -17,7 +17,7 @@ void AppCoordinator::start() {
     ESP_LOGI(TAG, "  DALI-to-MQTT Bridge Core v.%s (%s)", DALIMQTT_VERSION, NetworkPlatform::getInterfaceName());
     ESP_LOGI(TAG, "==========================================");
 
-    m_deps.controls.init(GPIO_NUM_0);
+    m_deps.controls.init(static_cast<gpio_num_t>(CONFIG_DALI2MQTT_RESET_BUTTON_GPIO));
     m_deps.controls.setResetCallback(&onFactoryResetRequestedEntry, this);
     m_deps.mqttClient.setDisconnectedCallback(&onMqttDisconnectedEntry, this);
 

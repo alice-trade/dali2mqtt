@@ -20,7 +20,7 @@ class SystemControls {
     SystemControls(const SystemControls&) = delete;
     SystemControls& operator=(const SystemControls&) = delete;
 
-    esp_err_t init(gpio_num_t bootButtonPin = GPIO_NUM_0);
+    esp_err_t init(gpio_num_t bootButtonPin = static_cast<gpio_num_t>(CONFIG_DALI2MQTT_RESET_BUTTON_GPIO));
     static void checkAndValidateOta();
     void setResetCallback(ResetActionCallback cb, void* ctx) noexcept;
 
@@ -28,7 +28,7 @@ class SystemControls {
     static void onButtonHeldTimer(TimerHandle_t xTimer);
     static void IRAM_ATTR gpioButtonIsr(void* arg);
 
-    gpio_num_t m_buttonPin{GPIO_NUM_0};
+    gpio_num_t m_buttonPin{GPIO_NUM_NC};
     TimerHandle_t m_resetTimer{nullptr};
     volatile uint32_t m_lastPressTsMs{0};
     bool m_isrInstalled{false};

@@ -12,15 +12,14 @@ namespace daliMQTT {
 
 struct MqttIncomingMessage {
     static constexpr size_t MAX_TOPIC_LEN = 96;
-    static constexpr size_t MAX_PAYLOAD_LEN = 1280;
+    static constexpr size_t MAX_PAYLOAD_LEN = 4096;
 
-    char topic[MAX_TOPIC_LEN + 1]{};
     uint16_t topicLen{0};
-    char payload[MAX_PAYLOAD_LEN + 1]{};
     uint16_t payloadLen{0};
 };
+static_assert(sizeof(MqttIncomingMessage) == 4, "MqttIncomingMessage header must stay compact");
 static_assert(std::is_trivially_copyable_v<MqttIncomingMessage>,
-              "MqttIncomingMessage must be trivially copyable for FreeRTOS queue");
+              "MqttIncomingMessage must be trivially copyable for ringbuffer");
 
 } // namespace daliMQTT
 

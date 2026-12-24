@@ -10,26 +10,35 @@ namespace daliMQTT {
 
 inline bool MqttBridge::enqueueIncomingMessage(const char* topic, const int topicLen, const char* data,
                                                const int dataLen) const {
-    if (!m_cmdQueue || !topic || topicLen <= 0 || topicLen >= static_cast<int>(MqttIncomingMessage::MAX_TOPIC_LEN) ||
-        dataLen < 0 || dataLen >= static_cast<int>(MqttIncomingMessage::MAX_PAYLOAD_LEN) || (dataLen > 0 && !data)) {
+    if (!m_cmdRingBuf || !topic || topicLen <= 0 || topicLen > static_cast<int>(MqttIncomingMessage::MAX_TOPIC_LEN) ||
+        dataLen < 0 || dataLen > static_cast<int>(MqttIncomingMessage::MAX_PAYLOAD_LEN) || (dataLen > 0 && !data)) {
         return false;
     }
 
-    MqttIncomingMessage msg{};
-    memcpy(msg.topic, topic, static_cast<size_t>(topicLen));
-    msg.topic[topicLen] = '\0';
-    msg.topicLen = static_cast<uint16_t>(topicLen);
+    const auto tLen = static_cast<size_t>(topicLen);
+    const auto dLen = static_cast<size_t>(dataLen);
+    const size_t totalBytes = sizeof(MqttIncomingMessage) + tLen + 1U + dLen + 1U;
 
-    if (dataLen > 0) {
-        memcpy(msg.payload, data, static_cast<size_t>(dataLen));
-        msg.payload[dataLen] = '\0';
-        msg.payloadLen = static_cast<uint16_t>(dataLen);
-    }
-    const BaseType_t res = xQueueSend(m_cmdQueue, &msg, pdMS_TO_TICKS(100));
-    if (res != pdTRUE) {
+    void* raw = nullptr;
+    if (xRingbufferSendAcquire(m_cmdRingBuf, &raw, totalBytes, pdMS_TO_TICKS(100)) != pdTRUE || !raw) {
         return false;
     }
-    return true;
+
+    const MqttIncomingMessage hdr{
+        .topicLen = static_cast<uint16_t>(tLen),
+        .payloadLen = static_cast<uint16_t>(dLen),
+    };
+    auto* dst = static_cast<char*>(raw);
+    memcpy(dst, &hdr, sizeof(hdr));
+    dst += sizeof(hdr);
+    memcpy(dst, topic, tLen);
+    dst[tLen] = '\0';
+    dst += tLen + 1U;
+    if (dLen > 0) {
+        memcpy(dst, data, dLen);
+    }
+    dst[dLen] = '\0';
+    return xRingbufferSendComplete(m_cmdRingBuf, raw) == pdTRUE;
 }
 
 } // namespace daliMQTT

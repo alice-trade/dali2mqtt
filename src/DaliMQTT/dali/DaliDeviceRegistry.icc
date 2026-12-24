@@ -47,11 +47,13 @@ template <typename Fn> inline void DaliDeviceRegistry::forEachGroupAssignment(Fn
     }
 }
 
-inline std::optional<DaliInternalAddr> DaliDeviceRegistry::getInternalAddress(const DaliLongAddress_t longAddr) const {
+inline std::optional<DaliInternalAddr> DaliDeviceRegistry::getInternalAddress(const DaliLongAddress_t longAddr,
+                                                                              const bool isInput) const {
     std::lock_guard<std::mutex> lock(m_registryMutex);
 
-    const auto it = std::ranges::find_if(
-        m_devices, [longAddr](const DaliDevice& dev) { return getIdentity(dev).longAddress == longAddr; });
+    const auto it = std::ranges::find_if(m_devices, [longAddr, isInput](const DaliDevice& dev) {
+        return etl::holds_alternative<InputDevice>(dev) == isInput && getIdentity(dev).longAddress == longAddr;
+    });
 
     if (it != m_devices.end() && getIdentity(*it).internalAddress.isAssigned()) {
         return getIdentity(*it).internalAddress;
@@ -77,11 +79,8 @@ inline std::optional<DaliLongAddress_t> DaliDeviceRegistry::getLongAddress(const
 inline std::optional<uint8_t> DaliDeviceRegistry::getLastLevel(const DaliLongAddress_t longAddr) const {
     std::lock_guard<std::mutex> lock(m_registryMutex);
     for (const auto& dev : m_devices) {
-        if (getIdentity(dev).longAddress == longAddr) {
-            if (const auto* gear = etl::get_if<ControlGear>(&dev)) {
-                return gear->lastLevel;
-            }
-            break;
+        if (const auto* gear = etl::get_if<ControlGear>(&dev); gear && gear->longAddress == longAddr) {
+            return gear->lastLevel;
         }
     }
     return std::nullopt;
