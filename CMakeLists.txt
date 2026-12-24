@@ -45,7 +45,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
 endif()
 
 message("DALI-to-MQTT v${PROJVER} (${PROJBRANCH})")
-set(targets "esp32s3" "esp32c6" "esp32s2" "esp32")
+set(targets "esp32s3" "esp32c6" "esp32")
 
 option(IGNORE_PLATFORM_REQS "Ignore platform checks" OFF)
 if("${TARGET}" IN_LIST targets OR IGNORE_PLATFORM_REQS)

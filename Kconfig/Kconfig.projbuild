@@ -292,7 +292,7 @@ menu "DALI MQTT Bridge Settings"
                 range -1 48
                 help
                     Active-low GPIO pin for hardware factory reset (hold 5s).
-                    Defaults to GPIO 9 on ESP32-C6 and GPIO 0 on ESP32/S2/S3. Set to -1 to disable.
+                    Defaults to GPIO 9 on ESP32-C6 and GPIO 0 on ESP32/S3. Set to -1 to disable.
 
 
         config DALI2MQTT_SYSLOG_ENABLED_BY_DEFAULT

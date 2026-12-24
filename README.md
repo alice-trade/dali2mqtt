@@ -31,7 +31,7 @@ graph LR
 
 ## Hardware Requirements
 
-1.  **ESP-based Board**: Any board with an ESP32-S3, ESP32-C6 (ESP32-S2 and ESP32 are experimental) module (e.g., ESP32-S3-DevKitC) with Wifi module.
+1.  **ESP-based Board**: Any board with an ESP32-S3, ESP32-C6 (ESP32 is experimental) module (e.g., ESP32-S3-DevKitC) with Wifi module.
 2.  **DALI Transceiver/Power Supply**: A specialized circuit/device that provides DALI bus power and converts ESP32 logic levels to DALI electrical signals.
 
 ## Software Requirements

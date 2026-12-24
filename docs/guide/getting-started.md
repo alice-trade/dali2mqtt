@@ -2,15 +2,15 @@
 
 ## Hardware Requirements
 
-1.  **ESP32 Board**: ESP32-S3 or ESP32-C6 recommended (ESP32-S2 and original ESP32 are experimental) with at least 4 MB Flash.
+1.  **ESP32 Board**: ESP32-S3 or ESP32-C6 recommended (ESP32 is experimental) with at least 4 MB Flash.
 2.  **DALI Physical Interface & Bus Power Supply**: The ESP32 uses 3.3V logic, whereas the DALI bus operates at ~16V DC (up to 250 mA). You need a DALI transceiver circuit (optocouplers/transistors) and a DALI bus power supply.
     *   **Default GPIO Pins**:
-        *   `ESP32-S3` / `ESP32-S2` / `ESP32`: RX = `GPIO 14`, TX = `GPIO 17` (or `GPIO 16` / `GPIO 17` in base Kconfig).
+        *   `ESP32-S3` / `ESP32`: RX = `GPIO 14`, TX = `GPIO 17` (or `GPIO 16` / `GPIO 17` in base Kconfig).
         *   `ESP32-C6`: RX = `GPIO 5`, TX = `GPIO 14`.
     *   *Note:* RX and TX GPIO pins can be changed at any time in the WebUI (**Settings** -> **DALI Bus**) or at compile time via `menuconfig`.
 3.  **Network Interface**:
     *   **Wi-Fi** (2.4 GHz STA + Provisioning AP) — default.
-    *   **Ethernet** — W5500 (SPI) on ESP32-S3/C6/S2/ESP32, or Internal RMII (LAN8720 / IP101) on ESP32.
+    *   **Ethernet** — W5500 (SPI) on ESP32-S3/C6/ESP32, or Internal RMII (LAN8720 / IP101) on ESP32.
 
 ## Flashing & First Boot
 
