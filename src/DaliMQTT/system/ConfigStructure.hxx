@@ -14,6 +14,8 @@ struct BusHardwareConfig {
     bool enabled{false};
     int8_t rxPin{-1};
     int8_t txPin{-1};
+    bool invertRx{true};
+    bool invertTx{false};
 };
 
 struct ConfigStructure {

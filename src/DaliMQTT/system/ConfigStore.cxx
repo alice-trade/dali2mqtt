@@ -116,6 +116,10 @@ esp_err_t ConfigStore::load() {
             cfg->buses[0].enabled = (flagU8 == 1);
         nvs_get_i8(nvs.get(), "b0_rx", &cfg->buses[0].rxPin);
         nvs_get_i8(nvs.get(), "b0_tx", &cfg->buses[0].txPin);
+        if (nvs_get_u8(nvs.get(), "b0_inv_rx", &flagU8) == ESP_OK)
+            cfg->buses[0].invertRx = (flagU8 == 1);
+        if (nvs_get_u8(nvs.get(), "b0_inv_tx", &flagU8) == ESP_OK)
+            cfg->buses[0].invertTx = (flagU8 == 1);
     }
 
     generateDefaultClientId(*cfg);
@@ -168,6 +172,8 @@ esp_err_t ConfigStore::save(const ConfigStructure& newConfig) {
     nvs_set_u8(nvs.get(), "b0_en", newConfig.buses[0].enabled ? 1 : 0);
     nvs_set_i8(nvs.get(), "b0_rx", newConfig.buses[0].rxPin);
     nvs_set_i8(nvs.get(), "b0_tx", newConfig.buses[0].txPin);
+    nvs_set_u8(nvs.get(), "b0_inv_rx", newConfig.buses[0].invertRx ? 1 : 0);
+    nvs_set_u8(nvs.get(), "b0_inv_tx", newConfig.buses[0].invertTx ? 1 : 0);
 
     const esp_err_t err = nvs_commit(nvs.get());
     if (err == ESP_OK) {

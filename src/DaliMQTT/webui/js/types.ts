@@ -71,6 +71,8 @@ export interface DaliBusConfig {
   enabled: boolean;
   rx_pin: number;
   tx_pin: number;
+  invert_rx: boolean;
+  invert_tx: boolean;
 }
 
 export interface ConfigData {

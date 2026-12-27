@@ -76,6 +76,8 @@ void ConfigJson::serialize(const ConfigStructure& cfg, JsonDocument& doc, const 
         bObj["enabled"] = b.enabled;
         bObj["rx_pin"] = b.rxPin;
         bObj["tx_pin"] = b.txPin;
+        bObj["invert_rx"] = b.invertRx;
+        bObj["invert_tx"] = b.invertTx;
     }
 }
 
@@ -189,6 +191,20 @@ ConfigApplyResult ConfigJson::apply(const JsonDocument& doc, ConfigStructure& ta
                 const bool newEnabled = bObj["enabled"].as<bool>();
                 if (target.buses[idx].enabled != newEnabled) {
                     target.buses[idx].enabled = newEnabled;
+                    res.requiresReboot = true;
+                }
+            }
+            if (bObj["invert_rx"].is<bool>()) {
+                const bool newInvRx = bObj["invert_rx"].as<bool>();
+                if (target.buses[idx].invertRx != newInvRx) {
+                    target.buses[idx].invertRx = newInvRx;
+                    res.requiresReboot = true;
+                }
+            }
+            if (bObj["invert_tx"].is<bool>()) {
+                const bool newInvTx = bObj["invert_tx"].as<bool>();
+                if (target.buses[idx].invertTx != newInvTx) {
+                    target.buses[idx].invertTx = newInvTx;
                     res.requiresReboot = true;
                 }
             }

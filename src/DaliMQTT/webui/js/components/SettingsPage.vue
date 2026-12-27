@@ -87,7 +87,7 @@ const emptyConfig = (): ConfigData => ({
   syslog_enabled: false,
   dali_poll_interval_ms: 300000,
   telemetry_interval_sec: 60,
-  buses: [{enabled: true, rx_pin: -1, tx_pin: -1}],
+  buses: [{enabled: true, rx_pin: -1, tx_pin: -1, invert_rx: true, invert_tx: false}],
   hass_discovery_enabled: false,
   hass_discovery_prefix: 'homeassistant',
   raw_monitor_enabled: false,
@@ -100,7 +100,7 @@ const pristinePollSeconds = ref(300);
 
 const cloneConfig = (src: ConfigData): ConfigData => ({
   ...src,
-  buses: src.buses ? src.buses.map((b) => ({...b})) : [{enabled: false, rx_pin: -1, tx_pin: -1}],
+  buses: src.buses ? src.buses.map((b) => ({...b})) : [{enabled: false, rx_pin: -1, tx_pin: -1, invert_rx: true, invert_tx: false}],
 });
 
 const isEthernet = computed(() => networkType.value === 'Ethernet');
@@ -131,7 +131,15 @@ const willReboot = computed(() => {
   }
   const cb = c.buses?.[0];
   const pb = p.buses?.[0];
-  return !!(cb && pb && (cb.enabled !== pb.enabled || cb.rx_pin !== pb.rx_pin || cb.tx_pin !== pb.tx_pin));
+  return !!(
+      cb &&
+      pb &&
+      (cb.enabled !== pb.enabled ||
+          cb.rx_pin !== pb.rx_pin ||
+          cb.tx_pin !== pb.tx_pin ||
+          cb.invert_rx !== pb.invert_rx ||
+          cb.invert_tx !== pb.invert_tx)
+  );
 
 });
 
@@ -694,6 +702,17 @@ onUnmounted(() => {
                   />
                   <span v-if="errors.tx_pin" class="error-text">{{ errors.tx_pin }}</span>
                 </div>
+              </div>
+
+              <div v-if="config.buses[0].enabled" class="field-grid">
+                <label class="switch">
+                  <input v-model="config.buses[0].invert_rx" type="checkbox"/>
+                  <span>Invert RX</span>
+                </label>
+                <label class="switch">
+                  <input v-model="config.buses[0].invert_tx" type="checkbox"/>
+                  <span>Invert TX</span>
+                </label>
               </div>
             </template>
 

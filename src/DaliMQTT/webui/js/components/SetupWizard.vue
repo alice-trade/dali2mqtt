@@ -60,7 +60,7 @@ const config = ref<ConfigData>({
   http_user: 'admin',
   http_pass: '',
   dali_poll_interval_ms: 300000,
-  buses: [{ enabled: true, rx_pin: -1, tx_pin: -1 }],
+  buses: [{ enabled: true, rx_pin: -1, tx_pin: -1, invert_rx: true, invert_tx: false }],
   hass_discovery_enabled: true,
   hass_discovery_prefix: 'homeassistant',
 });
@@ -584,6 +584,17 @@ onUnmounted(() => {
                     />
                     <span v-if="errors.tx_pin" class="error-text">{{ errors.tx_pin }}</span>
                   </div>
+                </div>
+
+                <div v-if="config.buses && config.buses[0]" class="field-grid">
+                  <label class="switch">
+                    <input v-model="config.buses[0].invert_rx" type="checkbox" />
+                    <span>Invert RX</span>
+                  </label>
+                  <label class="switch">
+                    <input v-model="config.buses[0].invert_tx" type="checkbox" />
+                    <span>Invert TX</span>
+                  </label>
                 </div>
 
                 <div class="field">

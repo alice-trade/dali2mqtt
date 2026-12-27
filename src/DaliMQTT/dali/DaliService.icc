@@ -17,12 +17,13 @@ inline esp_err_t DaliService::init(const BusHardwareConfig& cfg) {
         return ESP_OK;
     }
 
-    ESP_LOGI("DaliService", "Initializing DALI Subsystem on RX: %d, TX: %d", cfg.rxPin, cfg.txPin);
+    ESP_LOGI("DaliService", "Initializing DALI Subsystem on RX: %d (inv=%d), TX: %d (inv=%d)", cfg.rxPin,
+             cfg.invertRx ? 1 : 0, cfg.txPin, cfg.invertTx ? 1 : 0);
 
     const RmtTransceiverConfig phyCfg{.rxPin = static_cast<gpio_num_t>(cfg.rxPin),
                                       .txPin = static_cast<gpio_num_t>(cfg.txPin),
-                                      .invertRx = true,
-                                      .invertTx = false};
+                                      .invertRx = cfg.invertRx,
+                                      .invertTx = cfg.invertTx};
 
     ESP_RETURN_ON_ERROR(m_phy.init(phyCfg), "DaliService", "PHY init failed");
     ESP_RETURN_ON_ERROR(m_bus.start(), "DaliService", "Bus Engine start failed");

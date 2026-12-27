@@ -128,6 +128,18 @@ menu "DALI MQTT Bridge Settings"
         help
             GPIO pin number for first driver used for transmitting DALI signals.
 
+    config DALI2MQTT_DALI_INVERT_RX
+        bool "Invert DALI (Driver 0) RX Signal"
+        default y
+        help
+            Invert RX logic level (typical for standard optocoupler transceivers).
+
+    config DALI2MQTT_DALI_INVERT_TX
+        bool "Invert DALI (Driver 0) TX Signal"
+        default n
+        help
+            Invert TX logic level (enable for active-low TX transceivers/shields).
+
     config DALI2MQTT_DALI_DEFAULT_POLL_INTERVAL_MS
         int "Default DALI Sync Poll Interval (ms)"
         default 300000

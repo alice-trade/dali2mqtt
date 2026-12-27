@@ -13,9 +13,21 @@ inline ConfigStructure makeDefaultConfig() {
     cfg.httpUser = CONFIG_DALI2MQTT_WEBUI_DEFAULT_USER;
     cfg.httpPass = CONFIG_DALI2MQTT_WEBUI_DEFAULT_PASS;
 
+#if defined(CONFIG_DALI2MQTT_DALI_INVERT_RX)
+    constexpr bool defaultInvertRx = true;
+#else
+    constexpr bool defaultInvertRx = false;
+#endif
+#if defined(CONFIG_DALI2MQTT_DALI_INVERT_TX)
+    constexpr bool defaultInvertTx = true;
+#else
+    constexpr bool defaultInvertTx = false;
+#endif
     cfg.buses[0] = BusHardwareConfig{.enabled = true,
                                      .rxPin = static_cast<int8_t>(CONFIG_DALI2MQTT_DALI_RX_PIN),
-                                     .txPin = static_cast<int8_t>(CONFIG_DALI2MQTT_DALI_TX_PIN)};
+                                     .txPin = static_cast<int8_t>(CONFIG_DALI2MQTT_DALI_TX_PIN),
+                                     .invertRx = defaultInvertRx,
+                                     .invertTx = defaultInvertTx};
 
     cfg.daliPollIntervalMs = CONFIG_DALI2MQTT_DALI_DEFAULT_POLL_INTERVAL_MS;
 
