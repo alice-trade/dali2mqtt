@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "webui/WebUI.hxx"
+#include "system/BuildInfo.hxx"
 #include "system/ConfigStore.hxx"
 #include "webui/ApiHandlers.hxx"
 #include <cstring>
@@ -11,12 +12,6 @@
 namespace daliMQTT {
 
 static constexpr char TAG[] = "WebServer";
-
-#ifdef DALIMQTT_CONFIGURED_TIMESTAMP
-static constexpr char ASSET_ETAG[] = "\"" DALIMQTT_VERSION "-" DALIMQTT_CONFIGURED_TIMESTAMP "\"";
-#else
-static constexpr char ASSET_ETAG[] = "\"" DALIMQTT_VERSION "\"";
-#endif
 
 extern "C" {
 extern const uint8_t index_html_gz_start[] asm("_binary_index_html_gz_start");
@@ -133,12 +128,12 @@ esp_err_t WebUI::staticFileGetHandler(httpd_req_t* req) {
 
     if (cacheable) {
         httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
-        httpd_resp_set_hdr(req, "ETag", ASSET_ETAG);
+        httpd_resp_set_hdr(req, "ETag", build::ASSET_ETAG);
 
         char inmHdr[96]{};
         if (httpd_req_get_hdr_value_str(req, "If-None-Match", inmHdr, sizeof(inmHdr)) == ESP_OK) {
             const std::string_view inm(inmHdr);
-            if (inm == ASSET_ETAG || inm.find(ASSET_ETAG) != std::string_view::npos) {
+            if (inm == build::ASSET_ETAG || inm.find(build::ASSET_ETAG) != std::string_view::npos) {
                 httpd_resp_set_status(req, "304 Not Modified");
                 return httpd_resp_send(req, nullptr, 0);
             }

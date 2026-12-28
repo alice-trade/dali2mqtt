@@ -1,0 +1,14 @@
+// Copyright (c) 2026 Alice-Trade Inc.
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#ifndef DALIMQTT_BUILDINFO_HXX
+#define DALIMQTT_BUILDINFO_HXX
+
+namespace daliMQTT::build {
+
+inline constexpr char CONFIGURED_TIMESTAMP[] = "@PROJ_BUILD_TIMESTAMP@";
+inline constexpr char ASSET_ETAG[] = "\"@PROJ_ASSET_ETAG@\"";
+
+} // namespace daliMQTT::build
+
+#endif // DALIMQTT_BUILDINFO_HXX

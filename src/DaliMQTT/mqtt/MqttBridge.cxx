@@ -3,6 +3,7 @@
 
 #include "mqtt/MqttBridge.hxx"
 
+#include "system/BuildInfo.hxx"
 #include "system/ConfigJson.hxx"
 #include "utils/DaliLongAddrConversions.hxx"
 #include "utils/DaliNamingUtils.hxx"
@@ -168,10 +169,8 @@ void MqttBridge::onMqttConnectedBridge(void* ctx) {
     snprintf(metaTopic, sizeof(metaTopic), "%s/version", self->m_baseTopic.c_str());
     self->m_mqtt.publish(metaTopic, DALIMQTT_VERSION, 0, true);
 
-#ifdef DALIMQTT_CONFIGURED_TIMESTAMP
     snprintf(metaTopic, sizeof(metaTopic), "%s/build_time", self->m_baseTopic.c_str());
-    self->m_mqtt.publish(metaTopic, DALIMQTT_CONFIGURED_TIMESTAMP, 0, true);
-#endif
+    self->m_mqtt.publish(metaTopic, build::CONFIGURED_TIMESTAMP, 0, true);
 
     snprintf(metaTopic, sizeof(metaTopic), "%s/ip_addr", self->m_baseTopic.c_str());
     self->m_mqtt.publish(metaTopic, self->m_network.getIpAddress().c_str(), 0, true);
