@@ -1,0 +1,19 @@
+{
+  "name": "Dali2MQTT (Wi-Fi)",
+  "version": "1.0.0",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32-C6",
+      "parts": [{ "path": "dali2mqtt-esp32c6-wifi-merged.bin", "offset": 0 }]
+    },
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [{ "path": "dali2mqtt-esp32s3-wifi-merged.bin", "offset": 0 }]
+    },
+    {
+      "chipFamily": "ESP32",
+      "parts": [{ "path": "dali2mqtt-esp32-wifi-merged.bin", "offset": 0 }]
+    }
+  ]
+}

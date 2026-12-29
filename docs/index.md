@@ -2,8 +2,8 @@
 layout: home
 
 hero:
-  name: "DaliMQTT Bridge"
-  text: "Professional DALI Control for ESP32"
+  name: "DALI 2 MQTT"
+  text: "DALI Control for ESP32"
   tagline: "Bridge your DALI lighting directly to MQTT and Home Assistant over Wi-Fi or Ethernet."
   actions:
     - theme: brand
@@ -30,7 +30,7 @@ features:
 
 ## Architecture
 
-The **DaliMQTT** firmware runs on ESP32-S3, ESP32-C6, or ESP32, acting as a real-time bridge between a physical DALI Bus and your MQTT Broker over Wi-Fi or Ethernet.
+The **Dali2MQTT** firmware runs on ESP32-S3, ESP32-C6, or ESP32, acting as a real-time bridge between a physical DALI Bus and your MQTT Broker over Wi-Fi or Ethernet.
 
 ```mermaid
 graph LR
