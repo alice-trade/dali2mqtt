@@ -7,6 +7,8 @@ import { defineConfig } from 'vitepress'
 
 const MainConfig = defineConfig({
     title: "DALI2MQTT",
+    base: '/dali2mqtt/',
+    cleanUrls: true,
     description: "DALI to MQTT Bridge Firmware for ESP platform",
     head: [
         [
