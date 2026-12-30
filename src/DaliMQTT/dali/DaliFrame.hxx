@@ -24,11 +24,13 @@ struct DaliRawFrame {
     DaliFrameType type{DaliFrameType::Forward16};
     int64_t timestampUs{0};
 
+    [[nodiscard]] constexpr bool isForward() const noexcept {
+        return type == DaliFrameType::Forward16 || type == DaliFrameType::Forward24;
+    }
+
     [[nodiscard]] constexpr bool isBackward() const noexcept { return type == DaliFrameType::Backward8; }
 
-    [[nodiscard]] constexpr bool isValid() const noexcept {
-        return type == DaliFrameType::Forward16 || type == DaliFrameType::Forward24 || type == DaliFrameType::Backward8;
-    }
+    [[nodiscard]] constexpr bool isValid() const noexcept { return isForward() || isBackward(); }
 };
 
 } // namespace daliMQTT

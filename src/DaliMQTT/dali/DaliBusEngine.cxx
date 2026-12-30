@@ -71,6 +71,8 @@ void DaliBusEngine::busWorkerTaskRunner(void* arg) {
     int64_t stateEnterTimeUs = 0;
     int64_t currentBackoffUs = 35'000;
     uint8_t retryCount = 0;
+    uint8_t deferCount = 0;
+    bool awaitingSecondEcho = false;
 
     auto finish = [&](const esp_err_t result, const uint8_t response) {
         const TransactionResponse resp{.err = result, .response = response, .token = activeTx.token};
@@ -79,6 +81,27 @@ void DaliBusEngine::busWorkerTaskRunner(void* arg) {
         }
         state = EngineState::Idle;
         activeTx = {};
+        awaitingSecondEcho = false;
+    };
+
+    auto notifySniffer = [&](const DaliRawFrame& f) {
+        if (m_snifferCb) {
+            m_snifferCb(f, m_busId, m_snifferCtx);
+        }
+    };
+
+    auto retryOrFail = [&]() {
+        if (++retryCount <= 2) {
+            m_txRetries.fetch_add(1, std::memory_order_relaxed);
+            awaitingSecondEcho = false;
+            currentBackoffUs = 15'000 + (esp_random() % 25'000);
+            ESP_LOGW(TAG, "Bus collision on TX, backing off (%u/2)...", retryCount);
+            state = EngineState::CollisionBackoff;
+            stateEnterTimeUs = esp_timer_get_time();
+        } else {
+            ESP_LOGE(TAG, "Bus collision retry limit exceeded");
+            finish(ESP_FAIL, 0);
+        }
     };
 
     auto getDynamicWaitTicks = [&]() -> TickType_t {
@@ -130,15 +153,15 @@ void DaliBusEngine::busWorkerTaskRunner(void* arg) {
 
             switch (state) {
             case EngineState::Idle:
-                if (frame.isValid() && m_snifferCb) {
-                    m_snifferCb(frame, m_busId, m_snifferCtx);
+                if (frame.isValid()) {
+                    notifySniffer(frame);
                 }
                 break;
 
             case EngineState::Transmitting:
                 if (frame.type == DaliFrameType::TxEchoSuccess) {
                     const int64_t now = esp_timer_get_time();
-                    if (activeTx.sendTwice) {
+                    if (activeTx.sendTwice && !awaitingSecondEcho) {
                         state = EngineState::TwiceDelay;
                         stateEnterTimeUs = now;
                     } else if (activeTx.isQuery) {
@@ -147,30 +170,39 @@ void DaliBusEngine::busWorkerTaskRunner(void* arg) {
                     } else {
                         finish(ESP_OK, 0);
                     }
-                } else if (frame.type == DaliFrameType::Collision || frame.type == DaliFrameType::NoiseCorrupted) {
-                    if (++retryCount <= 2) {
-                        m_txRetries.fetch_add(1, std::memory_order_relaxed);
-                        currentBackoffUs = 15'000 + (esp_random() % 25'000);
-                        ESP_LOGW(TAG, "Bus collision on TX, backing off (%d/2)...", retryCount);
-                        state = EngineState::CollisionBackoff;
+                } else if (frame.isForward()) {
+                    notifySniffer(frame);
+                    awaitingSecondEcho = false;
+                    if (++deferCount <= 4) {
                         stateEnterTimeUs = esp_timer_get_time();
-                    } else {
-                        ESP_LOGE(TAG, "Bus collision retry limit exceeded");
-                        finish(ESP_FAIL, 0);
                     }
+                } else if (frame.type == DaliFrameType::Collision || frame.type == DaliFrameType::NoiseCorrupted) {
+                    retryOrFail();
                 }
                 break;
 
             case EngineState::AwaitingReply:
                 if (frame.isBackward()) {
                     finish(ESP_OK, static_cast<uint8_t>(frame.data & 0xFF));
+                } else if (frame.isForward()) {
+                    notifySniffer(frame);
+                    finish(ESP_ERR_TIMEOUT, 0);
                 } else if (frame.type == DaliFrameType::Collision || frame.type == DaliFrameType::NoiseCorrupted) {
                     finish(activeTx.acceptAnyReplyAsYes ? ESP_OK : ESP_ERR_INVALID_CRC, 0xFF);
                 }
                 break;
 
             case EngineState::TwiceDelay:
+                if (frame.isForward()) {
+                    notifySniffer(frame);
+                    retryOrFail();
+                }
+                break;
+
             case EngineState::CollisionBackoff:
+                if (frame.isForward()) {
+                    notifySniffer(frame);
+                }
                 break;
             }
         }
@@ -192,15 +224,17 @@ void DaliBusEngine::busWorkerTaskRunner(void* arg) {
                 m_transceiver.sendAsync(activeTx.data, activeTx.bits);
                 state = EngineState::Transmitting;
                 stateEnterTimeUs = nowUs;
+                deferCount = 0;
             }
             break;
 
         case EngineState::TwiceDelay:
             if (nowUs - stateEnterTimeUs >= 40'000) {
-                activeTx.sendTwice = false;
+                awaitingSecondEcho = true;
                 m_transceiver.sendAsync(activeTx.data, activeTx.bits);
                 state = EngineState::Transmitting;
                 stateEnterTimeUs = nowUs;
+                deferCount = 0;
             }
             break;
 
@@ -213,6 +247,8 @@ void DaliBusEngine::busWorkerTaskRunner(void* arg) {
         case EngineState::Idle:
             if (xQueueReceive(m_txQueue, &activeTx, 0) == pdTRUE) {
                 retryCount = 0;
+                deferCount = 0;
+                awaitingSecondEcho = false;
                 m_transceiver.sendAsync(activeTx.data, activeTx.bits);
                 state = EngineState::Transmitting;
                 stateEnterTimeUs = nowUs;

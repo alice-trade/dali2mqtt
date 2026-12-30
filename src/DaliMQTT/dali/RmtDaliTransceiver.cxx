@@ -224,11 +224,16 @@ void RmtDaliTransceiver::taskRunner(void* arg) {
         if (!m_txState.active && uxQueueMessagesWaiting(m_txQueue) > 0) {
             const int64_t currentNowUs = esp_timer_get_time();
             if ((currentNowUs - m_lastBusActivityUs) >= Timing::FWD_TO_FWD_DELAY_US) {
+                const esp_err_t waitErr = rmt_tx_wait_all_done(m_txChannel, 50);
+                if (waitErr != ESP_OK) {
+                    ESP_LOGE(TAG, "RMT TX wait failed before buffer reuse: %s", esp_err_to_name(waitErr));
+                    continue;
+                }
                 if (xQueueReceive(m_txQueue, &txMsg, 0) == pdTRUE) {
                     m_txState.active = true;
                     m_txState.data = txMsg.data;
                     m_txState.bits = txMsg.bits;
-                    m_txState.startTs = currentNowUs;
+                    m_txState.startTs = esp_timer_get_time();
 
                     const size_t symCount = encodeManchester(txMsg.data, txMsg.bits);
                     rmt_transmit_config_t txConf = {.loop_count = 0, .flags = {.eot_level = Timing::LEVEL_IDLE}};
