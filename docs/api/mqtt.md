@@ -80,7 +80,8 @@ The bridge uses a structured topic hierarchy rooted at `{base}`. Base Topic defa
   "color": {
     "r": 254,
     "g": 128,
-    "b": 0
+    "b": 0,
+    "w": 200
   }
 }
 ```

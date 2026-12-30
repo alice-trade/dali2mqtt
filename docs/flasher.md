@@ -14,4 +14,4 @@ Flash **Dali2MQTT** directly from your browser using [ESP Web Flasher](https://g
 
 1. Connect to the provisioning Wi-Fi AP `DALI-MQTT-Bridge` (password `bridge123`), or connect the Ethernet cable.
 2. Open `http://192.168.4.1` (when Wi-Fi AP) or `http://dalimqtt.local`.
-3. Sign in (See default credentials in guide) and complete the Setup Wizard.
+3. Sign in ([see default credentials in Getting Started](/guide/getting-started#provisioning-mode-first-boot)) and complete the Setup Wizard.

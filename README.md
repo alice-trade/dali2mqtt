@@ -114,8 +114,8 @@ On the first boot, the device does not have credentials to connect to your netwo
     *   **Password**: `dalimqttbrg12321` (Release builds) or `admin` (Debug builds / default Kconfig).
 4.  **Complete the Setup Wizard**:
     *   **Wi-Fi** *(skipped on Ethernet)*: Enter your 2.4 GHz network SSID and password.
-    *   **MQTT**: Set Broker URI (e.g., `mqtt://192.168.1.10:1883` or `mqtts://broker:8883`), optional credentials, Base Topic (default `dali_bridge`), and Home Assistant Discovery.
-    *   **Advanced** *(optional)*: Configure Client ID, mDNS domain, Web UI credentials, DALI RX/TX GPIO pins, or TLS CA certificate.
+    *   **MQTT**: Set Broker URI (e.g., `mqtt://192.168.1.10:1883` or `mqtts://broker:8883`), optional credentials, Base Topic (default `dali_bridge`), and Home Assistant Discovery (expand **Advanced** for Client ID or TLS CA certificate).
+    *   **DALI & System**: Verify DALI RX/TX GPIO pins and signal polarity (`Invert RX` / `Invert TX`), mDNS domain, and Web UI / REST API credentials.
 5.  **Save**: Click **Save & Connect**. The bridge will save the configuration to NVS and reboot into normal operation.
 
 ## DALI Bus Setup

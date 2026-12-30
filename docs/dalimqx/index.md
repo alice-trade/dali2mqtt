@@ -23,7 +23,7 @@ const client = mqtt.connect('mqtt://localhost:1883');
 const adapter = new MqttJsAdapter(client);
 
 // 3. Create Bridge instance
-const bridge = new DaliBridge(adapter, { baseTopic: 'dali_mqtt' });
+const bridge = new DaliBridge(adapter, { baseTopic: 'dali_bridge' });
 
 client.on('connect', async () => {
     console.log('Connected to MQTT');

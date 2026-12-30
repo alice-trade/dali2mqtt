@@ -102,7 +102,7 @@ const MainConfig = defineConfig({
 
         footer: {
             message: 'Released under GNU GPL v3 License.',
-            copyright: 'Copyright © 2025-2026 Dali2MQTT Project, Alice-Trade LLC'
+            copyright: 'Copyright © 2025-2026 Dali2MQTT Project, Alice-Trade Inc.'
         }
     }
 });

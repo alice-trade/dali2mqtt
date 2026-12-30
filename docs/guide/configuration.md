@@ -4,7 +4,7 @@ Configuration is persisted in NVS on the ESP32. You can view and modify settings
 
 ## Runtime Configuration Parameters
 
-## Network Settings
+### Network Settings
 
 | JSON Field | Default | Description |
 | :--- | :--- | :--- |
@@ -31,6 +31,7 @@ Configuration is persisted in NVS on the ESP32. You can view and modify settings
 
 | JSON Field | Default | Description |
 | :--- | :--- | :--- |
+| `buses` | `[{...}]` | Array of DALI bus hardware configs: `enabled` (`true`), `rx_pin`, `tx_pin`, `invert_rx` (`true` — active-low RX input), and `invert_tx` (`false` — active-high TX drive). Changing bus parameters triggers a reboot. |
 | `dali_poll_interval_ms` | `300000` | Full cycle interval (in ms, min `500`) for background round-robin polling of DALI devices. |
 | `raw_monitor_enabled` | `false` | Stream all raw DALI bus frames (`fwd16`, `fwd24`, `back8`, `collision`, `noise`) to `{base}/raw/monitor` (requires reboot). |
 | `telemetry_interval_sec` | `60` | Interval in seconds (`10`–`86400`, or `0` to disable) for publishing periodic bridge telemetry (`ip_addr` and `system/stats`). |
@@ -41,7 +42,7 @@ Configuration is persisted in NVS on the ESP32. You can view and modify settings
 
 ## Updating Configuration via MQTT
 
-You can push a partial or complete JSON configuration object to `{base}/config/set`. The bridge validates and saves the settings to NVS, responds on `{base}/config/set/response`, and automatically reboots if network, MQTT, Client ID, or GPIO pin settings were changed.
+You can push a partial or complete JSON configuration object to `{base}/config/set`. The bridge validates and saves the settings to NVS, responds on `{base}/config/set/response`, and automatically reboots if network/mDNS, MQTT, Client ID, HA discovery prefix, syslog, or DALI bus settings were changed.
 
 **Topic:** `dali_bridge/config/set`
 **Payload Example:**

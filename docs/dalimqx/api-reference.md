@@ -12,7 +12,7 @@ new DaliBridge(driver: IMqttDriver, options?: DaliBridgeOptions)
 
 *   **driver**: An implementation of `IMqttDriver` (e.g., `MqttJsAdapter`).
 *   **options**: Configuration object.
-    *   `baseTopic` (string, optional): The MQTT base topic configured on the ESP32. Default: `'dali_mqtt'`.
+    *   `baseTopic` (string, optional): The MQTT base topic configured on the ESP32. Default: `'dali_bridge'`.
 
 #### Methods
 
@@ -182,7 +182,7 @@ import { MqttJsAdapter } from 'dalimqx';
 
 const client = mqtt.connect('mqtt://broker:1883');
 const adapter = new MqttJsAdapter(client);
-const bridge = new DaliBridge(adapter);
+const bridge = new DaliBridge(adapter, { baseTopic: 'dali_bridge' });
 ```
 
 ### FunctionalDriver
@@ -198,7 +198,7 @@ const adapter = new FunctionalDriver(
 );
 
 // Inject incoming messages
-adapter.simulateIncomingMessage('dali_mqtt/...', buffer);
+adapter.simulateIncomingMessage('dali_bridge/...', buffer);
 ```
 
 ---

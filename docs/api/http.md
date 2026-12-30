@@ -95,7 +95,9 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
         {
           "enabled": true,
           "rx_pin": 16,
-          "tx_pin": 17
+          "tx_pin": 17,
+          "invert_rx": true,
+          "invert_tx": false
         }
       ]
     }
@@ -112,7 +114,7 @@ The bridge provides a REST HTTP API used by the built-in WebUI.
       "message": "Settings saved successfully."
     }
     ```
-*   **Note:** Modifying network credentials, MQTT connection parameters, Home Assistant discovery, Client ID, raw monitor mode, or DALI RX/TX GPIO pins automatically triggers a device reboot. Updating polling intervals or WebUI credentials applies immediately without rebooting.
+*   **Note:** Modifying network credentials, MQTT connection parameters, Home Assistant discovery, Client ID, raw monitor mode, or DALI bus settings (`rx_pin`, `tx_pin`, `invert_rx`, `invert_tx`) automatically triggers a device reboot. Updating polling intervals or WebUI credentials applies immediately without rebooting.
 
 ---
 

@@ -18,10 +18,10 @@ features:
     details: Supports addressing, groups, scenes, DT8 (Color Temp & RGB) and Input Devices.
     icon: 💡
   - title: Home Assistant Discovery
-    details: Devices automatically appears in Home Assistant using MQTT Discovery. Bidirectional sync.
+    details: Devices automatically appear in Home Assistant using MQTT Discovery. Bidirectional sync.
     icon: 🔌
   - title: Commissioning
-    details: Built-in Web interface interface for commissioning, addressing, grouping, and configuration.
+    details: Built-in Web interface for commissioning, addressing, grouping, and configuration.
     icon: 🖥
   - title: JS SDK Included
     details: Comes with DaliMQX - a TypeScript library to easily build custom Node.js/TS integrations.

@@ -4,7 +4,7 @@
   -->
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import axios from 'axios';
 import { api, clearAuth, getErrorMessage, setAuth } from '../api';
 import { toast } from '../composables/useToast';
@@ -20,6 +20,7 @@ import {
 import AppIcon from './ui/AppIcon.vue';
 import BrandLogo from './ui/BrandLogo.vue';
 
+type WizardStep = 1 | 2 | 3;
 const props = defineProps<{
   networkType: string;
 }>();
@@ -30,7 +31,7 @@ const emit = defineEmits<{
 }>();
 
 const isEthernet = computed(() => props.networkType === 'Ethernet');
-const step = ref<1 | 2>(isEthernet.value ? 2 : 1);
+const step = ref<WizardStep>(isEthernet.value ? 2 : 1);
 const loading = ref(true);
 const loadError = ref('');
 const saving = ref(false);
@@ -38,11 +39,31 @@ const submitted = ref(false);
 const manualReconnect = ref(false);
 const showWifiPass = ref(false);
 const showMqttPass = ref(false);
+const showHttpPass = ref(false);
 const advancedOpen = ref(false);
 const loadedHttpUser = ref('');
 const loadedHttpDomain = ref('dalimqtt');
 const certInput = ref<HTMLInputElement | null>(null);
 const errors = reactive<Record<string, string>>({});
+
+watch(isEthernet, (eth) => {
+  if (eth && step.value === 1) {
+    step.value = 2;
+  }
+});
+
+const steps = computed<{ id: WizardStep; num: number; label: string }[]>(() =>
+    isEthernet.value
+        ? [
+          { id: 2, num: 1, label: 'MQTT' },
+          { id: 3, num: 2, label: 'DALI & System' },
+        ]
+        : [
+          { id: 1, num: 1, label: 'Wi-Fi' },
+          { id: 2, num: 2, label: 'MQTT' },
+          { id: 3, num: 3, label: 'DALI & System' },
+        ],
+);
 
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let isMounted = true;
@@ -73,10 +94,17 @@ const clearError = (key: string) => {
   delete errors[key];
 };
 
-const clearErrors = () => {
-  for (const key of Object.keys(errors)) {
+const clearStepErrors = (keys: string[]) => {
+  for (const key of keys) {
     delete errors[key];
   }
+};
+
+const isStepDisabled = (target: WizardStep): boolean => {
+  if (target === 1) return false;
+  if (!isEthernet.value && !config.value.wifi_ssid.trim()) return true;
+  if (target === 3 && !config.value.mqtt_uri.trim()) return true;
+  return false;
 };
 
 const loadDefaults = async () => {
@@ -104,8 +132,7 @@ const loadDefaults = async () => {
 };
 
 const validateStep1 = (): boolean => {
-  clearError('wifi_ssid');
-  clearError('wifi_password');
+  clearStepErrors(['wifi_ssid', 'wifi_password']);
   if (isEthernet.value) return true;
 
   let ok = true;
@@ -129,10 +156,9 @@ const validateStep1 = (): boolean => {
 };
 
 const validateStep2 = (): boolean => {
-  clearErrors();
+  clearStepErrors(['mqtt_uri', 'mqtt_user', 'mqtt_pass', 'mqtt_base_topic', 'client_id', 'mqtt_ca_cert']);
   let ok = true;
   let openAdv = false;
-
 
   const setErr = (key: string, msg: string | null, isAdv = false) => {
     if (!msg) return;
@@ -148,29 +174,63 @@ const validateStep2 = (): boolean => {
 
   const cid = config.value.client_id.trim();
   setErr('client_id', !cid ? 'Required' : checkMaxBytes(cid, FIELD_LIMITS.client_id), true);
-  setErr('http_domain', validateMdnsDomain(config.value.http_domain), true);
-
-  const huser = config.value.http_user.trim();
-  setErr('http_user', !huser ? 'Required' : checkMaxBytes(huser, FIELD_LIMITS.http_user), true);
-  setErr('http_pass', checkMaxBytes(config.value.http_pass, FIELD_LIMITS.http_pass), true);
   setErr('mqtt_ca_cert', checkMaxBytes(config.value.mqtt_ca_cert, FIELD_LIMITS.mqtt_ca_cert), true);
-
-  const bus0 = config.value.buses?.[0];
-  if (bus0?.enabled) {
-    setErr('rx_pin', validateGpio(bus0.rx_pin), true);
-    const txErr =
-        validateGpio(bus0.tx_pin) ||
-        (bus0.rx_pin >= 0 && bus0.rx_pin === bus0.tx_pin ? 'Must differ from RX' : null);
-    setErr('tx_pin', txErr, true);
-  }
 
   if (openAdv) advancedOpen.value = true;
   return ok;
 };
 
-const goNext = () => {
-  if (validateStep1()) {
+const validateStep3 = (): boolean => {
+  clearStepErrors(['rx_pin', 'tx_pin', 'http_domain', 'http_user', 'http_pass']);
+  let ok = true;
+
+  const setErr = (key: string, msg: string | null) => {
+    if (!msg) return;
+    errors[key] = msg;
+    ok = false;
+  };
+
+  const bus0 = config.value.buses?.[0];
+  if (bus0?.enabled) {
+    setErr('rx_pin', validateGpio(bus0.rx_pin));
+    const txErr =
+        validateGpio(bus0.tx_pin) ||
+        (bus0.rx_pin >= 0 && bus0.rx_pin === bus0.tx_pin ? 'Must differ from RX' : null);
+    setErr('tx_pin', txErr);
+  }
+
+  setErr('http_domain', validateMdnsDomain(config.value.http_domain));
+
+  const huser = config.value.http_user.trim();
+  setErr('http_user', !huser ? 'Required' : checkMaxBytes(huser, FIELD_LIMITS.http_user));
+  setErr('http_pass', checkMaxBytes(config.value.http_pass, FIELD_LIMITS.http_pass));
+
+  return ok;
+};
+
+const goToStep = (target: WizardStep) => {
+  if (target === step.value) return;
+  if (target < step.value) {
+    step.value = target;
+    return;
+  }
+  if (step.value === 1 && !validateStep1()) {
+    return;
+  }
+  if (target === 3 && !validateStep2()) {
     step.value = 2;
+    return;
+  }
+  step.value = target;
+};
+
+const handleStepSubmit = () => {
+  if (step.value === 1) {
+    goToStep(2);
+  } else if (step.value === 2) {
+    goToStep(3);
+  } else {
+    void handleSave();
   }
 };
 
@@ -222,7 +282,14 @@ const handleSave = async () => {
     step.value = 1;
     return;
   }
-  if (!validateStep2()) return;
+  if (!validateStep2()) {
+    step.value = 2;
+    return;
+  }
+  if (!validateStep3()) {
+    step.value = 3;
+    return;
+  }
 
   saving.value = true;
   const payload: Partial<ConfigData> = {
@@ -317,31 +384,20 @@ onUnmounted(() => {
       </div>
 
       <div v-else class="panel setup-card">
-        <div v-if="!isEthernet" class="stepper">
-          <button
-              type="button"
-              class="step-item"
-              :class="{ active: step === 1, done: step > 1 }"
-              @click="step = 1"
-          >
-            <span class="step-num">1</span>
-            <span>Wi-Fi</span>
-          </button>
-          <span class="step-line" />
-          <button
-              type="button"
-              class="step-item"
-              :class="{ active: step === 2 }"
-              :disabled="!config.wifi_ssid.trim()"
-              @click="goNext"
-          >
-            <span class="step-num">2</span>
-            <span>MQTT</span>
-          </button>
-        </div>
-
-        <div v-else class="panel-header">
-          <h3>Initial Setup</h3>
+        <div class="stepper">
+          <template v-for="(s, idx) in steps" :key="s.id">
+            <span v-if="idx > 0" class="step-line" />
+            <button
+                type="button"
+                class="step-item"
+                :class="{ active: step === s.id, done: step > s.id }"
+                :disabled="saving || isStepDisabled(s.id)"
+                @click="goToStep(s.id)"
+            >
+              <span class="step-num">{{ s.num }}</span>
+              <span>{{ s.label }}</span>
+            </button>
+          </template>
         </div>
 
         <div v-if="loading" class="empty">
@@ -355,7 +411,7 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <form v-else class="setup-form" novalidate @submit.prevent="step === 1 ? goNext() : handleSave()">
+        <form v-else class="setup-form" novalidate @submit.prevent="handleStepSubmit">
           <template v-if="step === 1 && !isEthernet">
             <div class="field">
               <label class="label" for="setup-ssid">Wi-Fi SSID <span class="req">*</span></label>
@@ -408,7 +464,7 @@ onUnmounted(() => {
             </div>
           </template>
 
-          <template v-else>
+          <template v-else-if="step === 2">
             <div class="field">
               <label class="label" for="setup-uri">Broker URI <span class="req">*</span></label>
               <input
@@ -494,107 +550,18 @@ onUnmounted(() => {
               </summary>
 
               <div class="adv-body">
-                <div class="field-grid">
-                  <div class="field">
-                    <label class="label" for="setup-cid">Client ID <span class="req">*</span></label>
-                    <input
-                        id="setup-cid"
-                        v-model="config.client_id"
-                        type="text"
-                        class="input input-sm mono"
-                        :class="{ invalid: errors.client_id }"
-                        :maxlength="FIELD_LIMITS.client_id"
-                        @input="clearError('client_id')"
-                    />
-                    <span v-if="errors.client_id" class="error-text">{{ errors.client_id }}</span>
-                  </div>
-                  <div class="field">
-                    <label class="label" for="setup-mdns">mDNS Domain</label>
-                    <input
-                        id="setup-mdns"
-                        v-model="config.http_domain"
-                        type="text"
-                        class="input input-sm mono"
-                        :class="{ invalid: errors.http_domain }"
-                        :maxlength="FIELD_LIMITS.http_domain"
-                        @input="clearError('http_domain')"
-                    />
-                    <span v-if="errors.http_domain" class="error-text">{{ errors.http_domain }}</span>
-                    <span v-else class="hint mono">{{ targetUrl }}</span>
-                  </div>
-                </div>
-
-                <div class="field-grid">
-                  <div class="field">
-                    <label class="label" for="setup-huser">WebUI User <span class="req">*</span></label>
-                    <input
-                        id="setup-huser"
-                        v-model="config.http_user"
-                        type="text"
-                        class="input input-sm"
-                        :class="{ invalid: errors.http_user }"
-                        :maxlength="FIELD_LIMITS.http_user"
-                        @input="clearError('http_user')"
-                    />
-                    <span v-if="errors.http_user" class="error-text">{{ errors.http_user }}</span>
-                  </div>
-                  <div class="field">
-                    <label class="label" for="setup-hpass">WebUI Password</label>
-                    <input
-                        id="setup-hpass"
-                        v-model="config.http_pass"
-                        type="password"
-                        class="input input-sm"
-                        :class="{ invalid: errors.http_pass }"
-                        :maxlength="FIELD_LIMITS.http_pass"
-                        placeholder="Unchanged"
-                        autocomplete="new-password"
-                        @input="clearError('http_pass')"
-                    />
-                    <span v-if="errors.http_pass" class="error-text">{{ errors.http_pass }}</span>
-                  </div>
-                </div>
-
-                <div v-if="config.buses && config.buses[0]" class="field-grid">
-                  <div class="field">
-                    <label class="label" for="setup-rx">DALI RX GPIO</label>
-                    <input
-                        id="setup-rx"
-                        v-model.number="config.buses[0].rx_pin"
-                        type="number"
-                        min="-1"
-                        max="48"
-                        class="input input-sm mono"
-                        :class="{ invalid: errors.rx_pin }"
-                        @input="clearError('rx_pin'); clearError('tx_pin')"
-                    />
-                    <span v-if="errors.rx_pin" class="error-text">{{ errors.rx_pin }}</span>
-                  </div>
-                  <div class="field">
-                    <label class="label" for="setup-tx">DALI TX GPIO</label>
-                    <input
-                        id="setup-tx"
-                        v-model.number="config.buses[0].tx_pin"
-                        type="number"
-                        min="-1"
-                        max="48"
-                        class="input input-sm mono"
-                        :class="{ invalid: errors.tx_pin }"
-                        @input="clearError('tx_pin')"
-                    />
-                    <span v-if="errors.tx_pin" class="error-text">{{ errors.tx_pin }}</span>
-                  </div>
-                </div>
-
-                <div v-if="config.buses && config.buses[0]" class="field-grid">
-                  <label class="switch">
-                    <input v-model="config.buses[0].invert_rx" type="checkbox" />
-                    <span>Invert RX</span>
-                  </label>
-                  <label class="switch">
-                    <input v-model="config.buses[0].invert_tx" type="checkbox" />
-                    <span>Invert TX</span>
-                  </label>
+                <div class="field">
+                  <label class="label" for="setup-cid">Client ID <span class="req">*</span></label>
+                  <input
+                      id="setup-cid"
+                      v-model="config.client_id"
+                      type="text"
+                      class="input input-sm mono"
+                      :class="{ invalid: errors.client_id }"
+                      :maxlength="FIELD_LIMITS.client_id"
+                      @input="clearError('client_id')"
+                  />
+                  <span v-if="errors.client_id" class="error-text">{{ errors.client_id }}</span>
                 </div>
 
                 <div class="field">
@@ -622,7 +589,127 @@ onUnmounted(() => {
             </details>
 
             <div class="setup-actions">
-              <button v-if="!isEthernet" type="button" class="btn" :disabled="saving" @click="step = 1">
+              <button v-if="!isEthernet" type="button" class="btn" @click="step = 1">
+                Back
+              </button>
+              <span class="spacer" />
+              <button type="submit" class="btn btn-primary">
+                <span>Continue</span>
+                <AppIcon name="chevron-right" :size="14" />
+              </button>
+            </div>
+          </template>
+
+          <template v-else>
+            <template v-if="config.buses && config.buses[0]">
+              <span class="section-title">DALI Bus</span>
+
+              <div class="field-grid">
+                <div class="field">
+                  <label class="label" for="setup-rx">RX GPIO</label>
+                  <input
+                      id="setup-rx"
+                      v-model.number="config.buses[0].rx_pin"
+                      type="number"
+                      min="-1"
+                      max="48"
+                      class="input mono"
+                      :class="{ invalid: errors.rx_pin }"
+                      @input="clearError('rx_pin'); clearError('tx_pin')"
+                  />
+                  <span v-if="errors.rx_pin" class="error-text">{{ errors.rx_pin }}</span>
+                </div>
+                <div class="field">
+                  <label class="label" for="setup-tx">TX GPIO</label>
+                  <input
+                      id="setup-tx"
+                      v-model.number="config.buses[0].tx_pin"
+                      type="number"
+                      min="-1"
+                      max="48"
+                      class="input mono"
+                      :class="{ invalid: errors.tx_pin }"
+                      @input="clearError('tx_pin')"
+                  />
+                  <span v-if="errors.tx_pin" class="error-text">{{ errors.tx_pin }}</span>
+                </div>
+              </div>
+
+              <div class="field-grid">
+                <label class="switch">
+                  <input v-model="config.buses[0].invert_rx" type="checkbox" />
+                  <span>Invert RX</span>
+                </label>
+                <label class="switch">
+                  <input v-model="config.buses[0].invert_tx" type="checkbox" />
+                  <span>Invert TX</span>
+                </label>
+              </div>
+
+              <div class="divider" />
+            </template>
+
+            <span class="section-title">WebUI &amp; REST API</span>
+
+            <div class="field">
+              <label class="label" for="setup-mdns">mDNS Domain</label>
+              <input
+                  id="setup-mdns"
+                  v-model="config.http_domain"
+                  type="text"
+                  class="input mono"
+                  :class="{ invalid: errors.http_domain }"
+                  :maxlength="FIELD_LIMITS.http_domain"
+                  @input="clearError('http_domain')"
+              />
+              <span v-if="errors.http_domain" class="error-text">{{ errors.http_domain }}</span>
+              <span v-else class="hint mono">{{ targetUrl }}</span>
+            </div>
+
+            <div class="field-grid">
+              <div class="field">
+                <label class="label" for="setup-huser">Username <span class="req">*</span></label>
+                <input
+                    id="setup-huser"
+                    v-model="config.http_user"
+                    type="text"
+                    class="input"
+                    :class="{ invalid: errors.http_user }"
+                    :maxlength="FIELD_LIMITS.http_user"
+                    autocomplete="off"
+                    @input="clearError('http_user')"
+                />
+                <span v-if="errors.http_user" class="error-text">{{ errors.http_user }}</span>
+              </div>
+              <div class="field">
+                <label class="label" for="setup-hpass">Password</label>
+                <div class="pass-wrap">
+                  <input
+                      id="setup-hpass"
+                      v-model="config.http_pass"
+                      :type="showHttpPass ? 'text' : 'password'"
+                      class="input pass-input"
+                      :class="{ invalid: errors.http_pass }"
+                      :maxlength="FIELD_LIMITS.http_pass"
+                      placeholder="Unchanged"
+                      autocomplete="new-password"
+                      @input="clearError('http_pass')"
+                  />
+                  <button
+                      type="button"
+                      class="pass-toggle"
+                      :aria-label="showHttpPass ? 'Hide password' : 'Show password'"
+                      @click="showHttpPass = !showHttpPass"
+                  >
+                    <AppIcon :name="showHttpPass ? 'eye-off' : 'eye'" :size="15" />
+                  </button>
+                </div>
+                <span v-if="errors.http_pass" class="error-text">{{ errors.http_pass }}</span>
+              </div>
+            </div>
+
+            <div class="setup-actions">
+              <button type="button" class="btn" :disabled="saving" @click="step = 2">
                 Back
               </button>
               <span class="spacer" />
@@ -742,6 +829,19 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.section-title {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.divider {
+  height: 1px;
+  background: var(--border);
 }
 
 .pass-wrap {
