@@ -1,13 +1,14 @@
 #ifndef DALIMQTT_CONFIGDEFAULTS_ICC
 #define DALIMQTT_CONFIGDEFAULTS_ICC
 
+#if defined(CONFIG_DALI2MQTT_PRECONFIGURED)
+#include "network/NetworkPlatform.hxx"
+#endif
 #include "system/ConfigStructure.hxx"
 
 namespace daliMQTT {
 
-inline ConfigStructure makeDefaultConfig() {
-    ConfigStructure cfg{};
-
+inline void initDefaultConfig(ConfigStructure& cfg) {
     cfg.mqttBaseTopic = CONFIG_DALI2MQTT_MQTT_BASE_TOPIC;
     cfg.httpDomain = CONFIG_DALI2MQTT_WEBUI_DEFAULT_MDNS_DOMAIN;
     cfg.httpUser = CONFIG_DALI2MQTT_WEBUI_DEFAULT_USER;
@@ -69,8 +70,6 @@ inline ConfigStructure makeDefaultConfig() {
     cfg.syslogServer = CONFIG_DALI2MQTT_SYSLOG_DEFAULT_SERVER;
     cfg.syslogEnabled = !cfg.syslogServer.empty();
 #endif
-
-    return cfg;
 }
 
 } // namespace daliMQTT

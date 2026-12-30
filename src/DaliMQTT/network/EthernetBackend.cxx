@@ -7,13 +7,22 @@
 #include <driver/spi_master.h>
 #include <esp_check.h>
 #include <esp_event.h>
+#include <esp_idf_version.h>
 #include <esp_log.h>
+#include <esp_mac.h>
 #include <lwip/ip4_addr.h>
 #include <mdns.h>
 
+#if defined(CONFIG_DALI2MQTT_ETH_TYPE_SPI_W5500) && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+#include <esp_eth_mac_w5500.h>
+#include <esp_eth_phy_w5500.h>
+#endif
+
 #if defined(CONFIG_DALI2MQTT_ETH_TYPE_INTERNAL_RMII)
 #include <esp_eth_mac_esp.h>
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
 #include <esp_eth_phy_lan87xx.h>
+#endif
 #endif
 
 namespace daliMQTT {
@@ -65,7 +74,16 @@ esp_err_t EthernetBackend::init() {
     return ESP_OK;
 }
 
+#if defined(CONFIG_DALI2MQTT_ETH_TYPE_SPI_W5500)
 esp_err_t EthernetBackend::setupW5500() {
+    if constexpr (CONFIG_DALI2MQTT_ETH_SPI_INT_PIN >= 0) {
+        const esp_err_t isrErr = gpio_install_isr_service(0);
+        if (isrErr != ESP_OK && isrErr != ESP_ERR_INVALID_STATE) {
+            ESP_LOGE(TAG, "GPIO ISR service init failed: %s", esp_err_to_name(isrErr));
+            return isrErr;
+        }
+    }
+
     spi_bus_config_t buscfg = {
         .mosi_io_num = CONFIG_DALI2MQTT_ETH_SPI_MOSI_PIN,
         .miso_io_num = CONFIG_DALI2MQTT_ETH_SPI_MISO_PIN,
@@ -86,7 +104,17 @@ esp_err_t EthernetBackend::setupW5500() {
 
     eth_w5500_config_t w5500_config =
         ETH_W5500_DEFAULT_CONFIG(static_cast<spi_host_device_t>(CONFIG_DALI2MQTT_ETH_SPI_HOST), &devcfg);
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(6, 0, 0)
+    w5500_config.base.int_gpio_num = CONFIG_DALI2MQTT_ETH_SPI_INT_PIN;
+    if constexpr (CONFIG_DALI2MQTT_ETH_SPI_INT_PIN < 0) {
+        w5500_config.base.poll_period_ms = 10;
+    }
+#else
     w5500_config.int_gpio_num = CONFIG_DALI2MQTT_ETH_SPI_INT_PIN;
+    if constexpr (CONFIG_DALI2MQTT_ETH_SPI_INT_PIN < 0) {
+        w5500_config.poll_period_ms = 10;
+    }
+#endif
 
     eth_mac_config_t mac_config = ETH_MAC_DEFAULT_CONFIG();
     eth_phy_config_t phy_config = ETH_PHY_DEFAULT_CONFIG();
@@ -94,16 +122,34 @@ esp_err_t EthernetBackend::setupW5500() {
 
     esp_eth_mac_t* mac = esp_eth_mac_new_w5500(&w5500_config, &mac_config);
     esp_eth_phy_t* phy = esp_eth_phy_new_w5500(&phy_config);
+    if (!mac || !phy) {
+        if (mac)
+            mac->del(mac);
+        if (phy)
+            phy->del(phy);
+        ESP_LOGE(TAG, "Failed to allocate W5500 MAC/PHY");
+        return ESP_ERR_NO_MEM;
+    }
 
     esp_eth_config_t eth_config = ETH_DEFAULT_CONFIG(mac, phy);
-    ESP_RETURN_ON_ERROR(esp_eth_driver_install(&eth_config, &m_ethHandle), TAG, "Install driver failed");
+    if (const esp_err_t err = esp_eth_driver_install(&eth_config, &m_ethHandle); err != ESP_OK) {
+        mac->del(mac);
+        phy->del(phy);
+        ESP_LOGE(TAG, "Install driver failed: %s", esp_err_to_name(err));
+        return err;
+    }
 
-    uint8_t base_mac[6];
-    esp_read_mac(base_mac, ESP_MAC_ETH);
-    ESP_RETURN_ON_ERROR(esp_eth_ioctl(m_ethHandle, ETH_CMD_S_MAC_ADDR, base_mac), TAG, "Set MAC failed");
+    uint8_t eth_mac[6]{};
+    if (esp_read_mac(eth_mac, ESP_MAC_ETH) != ESP_OK) {
+        uint8_t base_mac[6]{};
+        ESP_RETURN_ON_ERROR(esp_efuse_mac_get_default(base_mac), TAG, "Read base MAC failed");
+        ESP_RETURN_ON_ERROR(esp_derive_local_mac(eth_mac, base_mac), TAG, "Derive local MAC failed");
+    }
+    ESP_RETURN_ON_ERROR(esp_eth_ioctl(m_ethHandle, ETH_CMD_S_MAC_ADDR, eth_mac), TAG, "Set MAC failed");
 
     return esp_netif_attach(m_ethNetif, esp_eth_new_netif_glue(m_ethHandle));
 }
+#endif
 
 #if defined(CONFIG_DALI2MQTT_ETH_TYPE_INTERNAL_RMII)
 esp_err_t EthernetBackend::setupInternalRMII() {
@@ -114,9 +160,22 @@ esp_err_t EthernetBackend::setupInternalRMII() {
 
     esp_eth_mac_t* mac = esp_eth_mac_new_esp32(&emac_config, &mac_config);
     esp_eth_phy_t* phy = esp_eth_phy_new_lan87xx(&phy_config);
+    if (!mac || !phy) {
+        if (mac)
+            mac->del(mac);
+        if (phy)
+            phy->del(phy);
+        ESP_LOGE(TAG, "Failed to allocate EMAC/LAN87xx PHY");
+        return ESP_ERR_NO_MEM;
+    }
 
     esp_eth_config_t eth_config = ETH_DEFAULT_CONFIG(mac, phy);
-    ESP_RETURN_ON_ERROR(esp_eth_driver_install(&eth_config, &m_ethHandle), TAG, "Install driver failed");
+    if (const esp_err_t err = esp_eth_driver_install(&eth_config, &m_ethHandle); err != ESP_OK) {
+        mac->del(mac);
+        phy->del(phy);
+        ESP_LOGE(TAG, "Install driver failed: %s", esp_err_to_name(err));
+        return err;
+    }
     return esp_netif_attach(m_ethNetif, esp_eth_new_netif_glue(m_ethHandle));
 }
 #endif

@@ -9,6 +9,7 @@
 #include <esp_log.h>
 #include <esp_mac.h>
 #include <nvs_flash.h>
+#include <cstring>
 
 namespace daliMQTT {
 
@@ -43,8 +44,7 @@ void ConfigStore::generateDefaultClientId(ConfigStructure& cfg) {
 esp_err_t ConfigStore::load() {
     std::lock_guard<std::mutex> lock(m_mutex);
     const NvsHandle nvs(NVS_CONFIG_NAMESPACE, NVS_READONLY);
-
-    const auto cfg = std::make_shared<ConfigStructure>(makeDefaultConfig());
+    const auto cfg = makeDefaultConfigStorage();
 
     if (nvs) {
         auto readStr = [&]<typename T0>(const char* key, T0& dest) {
@@ -79,10 +79,11 @@ esp_err_t ConfigStore::load() {
         size_t certSize = 0;
         if (nvs_get_str(nvs.get(), "mqtt_cert", nullptr, &certSize) == ESP_OK && certSize > 1) {
             if (certSize <= cfg->mqttCaCert.max_size() + 1) {
-                auto certBuf = std::make_unique<char[]>(certSize);
-
+                auto certBuf = std::make_shared<char[]>(certSize);
                 if (nvs_get_str(nvs.get(), "mqtt_cert", certBuf.get(), &certSize) == ESP_OK) {
-                    cfg->mqttCaCert = certBuf.get();
+                    certBuf[certSize - 1] = '\0';
+                    const size_t certLen = std::strlen(certBuf.get());
+                    cfg->mqttCaCert.adopt(std::move(certBuf), certLen);
                 }
             } else {
                 ESP_LOGW(TAG, "mqtt_cert in NVS exceeds max buffer (%zu bytes), skipped.", certSize);
@@ -212,7 +213,7 @@ esp_err_t ConfigStore::factoryReset() {
     }
 
     if (err == ESP_OK) {
-        m_config = std::make_shared<ConfigStructure>(makeDefaultConfig());
+        m_config = makeDefaultConfigStorage();
         ESP_LOGW(TAG, "NVS erased. Configuration reset to defaults.");
     }
     return err;

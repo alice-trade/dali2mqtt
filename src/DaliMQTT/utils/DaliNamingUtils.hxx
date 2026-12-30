@@ -7,6 +7,8 @@
 #include "utils/NvsHandle.hxx"
 #include <ArduinoJson.h>
 #include <cstdio>
+#include <memory>
+#include <new>
 
 namespace daliMQTT::utils {
 
@@ -23,11 +25,14 @@ __attribute__((noinline)) inline bool loadDeviceNames(JsonDocument& outDoc, cons
         return false;
     }
 
-    char buf[MAX_NAMES_JSON_SIZE];
-    if (nvs_get_str(nvs.get(), "names_json", buf, &reqSize) != ESP_OK)
+    std::unique_ptr<char[]> buf(new (std::nothrow) char[reqSize]);
+    if (!buf)
         return false;
 
-    const char* raw = buf;
+    if (nvs_get_str(nvs.get(), "names_json", buf.get(), &reqSize) != ESP_OK || reqSize <= 2)
+        return false;
+
+    const char* raw = buf.get();
     const auto err = filter ? deserializeJson(outDoc, raw, reqSize - 1, DeserializationOption::Filter(*filter))
                             : deserializeJson(outDoc, raw, reqSize - 1);
     return err == DeserializationError::Ok && outDoc.is<JsonObject>();

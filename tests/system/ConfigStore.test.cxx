@@ -117,7 +117,8 @@ static void test_config_store_client_id_auto_gen() {
 }
 
 static void test_config_json_telemetry_bounds() {
-    ConfigStructure cfg = makeDefaultConfig();
+    ConfigStructure cfg{};
+    initDefaultConfig(cfg);
     JsonDocument doc;
 
     doc["telemetry_interval_sec"] = 0;
@@ -143,7 +144,8 @@ static void test_config_json_telemetry_bounds() {
 }
 
 static void test_config_json_secret_masking_and_empty_updates() {
-    ConfigStructure cfg = makeDefaultConfig();
+    ConfigStructure cfg{};
+    initDefaultConfig(cfg);
     cfg.wifiSsid = "OfficeWiFi";
     cfg.wifiPass = "WifiSecret123";
     cfg.mqttPass = "MqttSecret456";
@@ -203,7 +205,8 @@ static void test_config_json_secret_masking_and_empty_updates() {
 }
 
 static void test_config_json_overflow_rejection_and_reboot_matrix() {
-    ConfigStructure cfg = makeDefaultConfig();
+    ConfigStructure cfg{};
+    initDefaultConfig(cfg);
     cfg.wifiSsid = "OriginalSSID";
     cfg.mqttUri = "mqtt://192.168.1.10:1883";
     cfg.httpUser = "admin";

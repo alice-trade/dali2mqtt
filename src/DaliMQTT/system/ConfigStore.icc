@@ -16,6 +16,12 @@ inline bool ConfigStore::isConfigured() const noexcept {
     return m_config->isFullyConfigured();
 }
 
+inline std::shared_ptr<ConfigStructure> ConfigStore::makeDefaultConfigStorage() {
+    auto cfg = std::make_shared<ConfigStructure>();
+    initDefaultConfig(*cfg);
+    return cfg;
+}
+
 } // namespace daliMQTT
 
 #endif // DALIMQTT_CONFIGSTORE_ICC

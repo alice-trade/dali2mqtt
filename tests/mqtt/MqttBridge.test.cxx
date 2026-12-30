@@ -42,7 +42,8 @@ static void test_mqtt_client_lifecycle() {
     TEST_ASSERT_EQUAL(MqttStatus::Disconnected, client.getStatus());
     TEST_ASSERT_FALSE(client.isConnected());
 
-    ConfigStructure cfg = makeDefaultConfig();
+    ConfigStructure cfg{};
+    initDefaultConfig(cfg);
     cfg.mqttUri = "mqtt://127.0.0.1:1883";
     cfg.clientId = "TestClientESP";
 
@@ -90,7 +91,8 @@ static void test_ha_discovery_light_payload() {
 
     auto disc = std::make_unique<HomeAssistantDiscovery>(client, *reg);
 
-    ConfigStructure cfg = makeDefaultConfig();
+    ConfigStructure cfg{};
+    initDefaultConfig(cfg);
     cfg.clientId = "TestGw";
     cfg.mqttBaseTopic = "dali_home";
     cfg.hassDiscoveryEnabled = true;
@@ -127,7 +129,8 @@ static void test_retained_topics_publish_and_clear_contract() {
     };
 
     for (const auto& tc : cases) {
-        ConfigStructure cfg = makeDefaultConfig();
+        ConfigStructure cfg{};
+        initDefaultConfig(cfg);
         cfg.clientId = tc.clientId;
         cfg.mqttBaseTopic = tc.baseTopic;
         cfg.hassDiscoveryPrefix = tc.haPrefix;
@@ -234,7 +237,8 @@ static void test_ha_discovery_and_naming_utils_large_names_json() {
     TEST_ASSERT_EQUAL(ESP_OK, app->dali.Registry().init());
     MqttPublishSpy spy(app->mqttClient);
 
-    ConfigStructure cfg = makeDefaultConfig();
+    ConfigStructure cfg{};
+    initDefaultConfig(cfg);
     cfg.clientId = "TestGw";
     cfg.mqttBaseTopic = "dali_home";
     cfg.hassDiscoveryEnabled = true;

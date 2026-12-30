@@ -8,8 +8,8 @@
 namespace daliMQTT {
 namespace {
 
-template <size_t N>
-bool assignStringSafe(etl::string<N>& dest, const char* src, const char* fieldKey, daliMQTT::ConfigApplyResult& res,
+template <typename StringT>
+bool assignStringSafe(StringT& dest, const char* src, const char* fieldKey, daliMQTT::ConfigApplyResult& res,
                       const bool triggersReboot = true) {
     if (!src)
         return true;

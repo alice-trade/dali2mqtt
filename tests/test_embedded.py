@@ -39,6 +39,10 @@ def test_unity_embedded_firmware(dut: Dut) -> None:
         panic_dump = dut.read_all().decode('utf-8', errors='ignore')
         pytest.fail(f"\n[FAIL-FAST] ESP32 Core Panic detected!\n{match_str}\n{panic_dump}")
 
+    total = int(res.group('total'))
+    fail = int(res.group('fail'))
+    ignore = int(res.group('ignore'))
+
     raw_before = dut.pexpect_proc.before
     full_log = raw_before.decode('utf-8', errors='ignore') if isinstance(raw_before, bytes) else str(raw_before)
     passed_tests = []
@@ -67,10 +71,11 @@ def test_unity_embedded_firmware(dut: Dut) -> None:
     dut.expect_exact('All unit tests executed successfully.', timeout=5)
 
     print(f"\n" + "=" * 60)
-    print(f" Total parsed: {len(passed_tests) + len(failed_tests) + len(ignored_tests)}")
-    print(f"  -> PASSED:  {len(passed_tests)}")
-    print(f"  -> FAILED:  {len(failed_tests)}")
-    print(f"  -> IGNORED: {len(ignored_tests)}")
+    print(f" Unity summary: {total} Tests, {fail} Failures, {ignore} Ignored")
+    print(f" Total parsed:  {len(passed_tests) + len(failed_tests) + len(ignored_tests)}")
+    print(f"  -> PASSED:    {len(passed_tests)}")
+    print(f"  -> FAILED:    {len(failed_tests)}")
+    print(f"  -> IGNORED:   {len(ignored_tests)}")
     print("=" * 60)
 
     if failed_tests:
@@ -80,4 +85,6 @@ def test_unity_embedded_firmware(dut: Dut) -> None:
         ])
         pytest.fail(f"\nDetected {len(failed_tests)} Unity test failure(s):\n{failure_details}")
 
+    assert total > 0, "No Unity tests were executed"
+    assert fail == 0, f"Unity reported {fail} failure(s) (summary: {match_str})"
     assert len(failed_tests) == 0, "All Unity tests must pass"

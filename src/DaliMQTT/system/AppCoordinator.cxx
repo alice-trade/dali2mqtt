@@ -35,17 +35,24 @@ void AppCoordinator::start() {
     m_deps.network.setEventQueue(m_deps.systemQueue);
     m_deps.network.init();
 
+    auto startInfrastructure = [&]() {
+        m_state.store(AppState::ConnectingNetwork);
+        ESP_LOGI(TAG, "Connecting to %s infrastructure...", NetworkPlatform::getInterfaceName());
+        m_deps.network.start(*cfg);
+    };
+
+#if defined(CONFIG_DALI2MQTT_NET_WIFI)
     if (NetworkPlatform::supportsAccessPoint() && !NetworkPlatform::isConfigured(*cfg)) {
         m_state.store(AppState::Provisioning);
         ESP_LOGI(TAG, "Network not configured. Starting Provisioning AP: '%s'...", CONFIG_DALI2MQTT_WIFI_AP_SSID);
         m_deps.network.startAccessPoint(CONFIG_DALI2MQTT_WIFI_AP_SSID, CONFIG_DALI2MQTT_WIFI_AP_PASS);
         m_deps.network.startMdns(CONFIG_DALI2MQTT_WEBUI_DEFAULT_MDNS_DOMAIN, "Setup");
-
     } else {
-        m_state.store(AppState::ConnectingNetwork);
-        ESP_LOGI(TAG, "Connecting to %s infrastructure...", NetworkPlatform::getInterfaceName());
-        m_deps.network.start(*cfg);
+        startInfrastructure();
     }
+#else
+    startInfrastructure();
+#endif
 
     if constexpr (WebUIController::isEnabled()) {
         ESP_LOGI(TAG, "Starting Web UI HTTP server...");

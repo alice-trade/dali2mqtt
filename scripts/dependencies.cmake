@@ -5,7 +5,7 @@
 FetchContent_Declare(
         etl
         GIT_REPOSITORY https://github.com/ETLCPP/etl.git
-        GIT_TAG        20.49.0
+        GIT_TAG        20.50.0
         GIT_SHALLOW    TRUE
 )
 FetchContent_MakeAvailable(etl)
@@ -41,14 +41,27 @@ if(Dependencies_Platform_ESP)
     FetchContent_Declare(
             esp-mqtt
             GIT_REPOSITORY https://github.com/espressif/esp-mqtt.git
-            GIT_TAG        v1.1.0
+            GIT_TAG        v1.2.0
             GIT_SHALLOW    TRUE
             SOURCE_SUBDIR  "N/A"
     )
         FetchContent_MakeAvailable(esp-mqtt)
 
+    if(IDF_VERSION_MAJOR GREATER_EQUAL 6)
+        # esp-eth-drivers
+        FetchContent_Declare(
+                esp-eth-drivers
+                GIT_REPOSITORY https://github.com/espressif/esp-eth-drivers.git
+                GIT_TAG        97a8b6d5070313f191069e6f9eb72d8c74b9f2ea
+                GIT_SUBMODULES ".gitignore"
+                SOURCE_SUBDIR  "N/A"
+        )
+        FetchContent_MakeAvailable(esp-eth-drivers)
+    endif()
+
 
     if(Dependencies_ESP_Extra_Required OR (BUILD_UNITY AND ENABLE_COVERAGE))
+        # idf-extra-components
         FetchContent_Declare(
                 idf-extra-components
                 GIT_REPOSITORY https://github.com/espressif/idf-extra-components.git

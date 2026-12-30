@@ -44,7 +44,7 @@ void MqttClient::destroyClientLocked() {
         }
         esp_mqtt_client_destroy(client);
     }
-    m_caCert.reset();
+    m_caCert.clear();
 }
 
 esp_err_t MqttClient::init(const ConfigStructure& config) {
@@ -77,11 +77,9 @@ esp_err_t MqttClient::init(const ConfigStructure& config) {
         uriSv.starts_with("mqtts://") || uriSv.starts_with("ssl://") || uriSv.find(":8883") != std::string_view::npos;
 
     if (!config.mqttCaCert.empty()) {
-        const size_t certLen = config.mqttCaCert.length();
-        m_caCert = std::make_unique<char[]>(certLen + 1);
-        memcpy(m_caCert.get(), config.mqttCaCert.c_str(), certLen + 1);
-        mqttCfg.broker.verification.certificate = m_caCert.get();
-        ESP_LOGI(TAG, "MQTT TLS: Using CA certificate (%zu bytes)", certLen);
+        m_caCert = config.mqttCaCert;
+        mqttCfg.broker.verification.certificate = m_caCert.c_str();
+        ESP_LOGI(TAG, "MQTT TLS: Using CA certificate (%zu bytes)", m_caCert.length());
     } else if (isTls) {
         mqttCfg.broker.verification.crt_bundle_attach = esp_crt_bundle_attach;
         ESP_LOGI(TAG, "MQTT TLS: Using Root CRT Bundle");

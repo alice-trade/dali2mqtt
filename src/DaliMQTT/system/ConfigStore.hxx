@@ -29,10 +29,11 @@ class ConfigStore {
     [[nodiscard]] inline bool isConfigured() const noexcept;
 
   private:
+    static inline std::shared_ptr<ConfigStructure> makeDefaultConfigStorage();
     static void generateDefaultClientId(ConfigStructure& cfg);
 
     mutable std::mutex m_mutex{};
-    std::shared_ptr<const ConfigStructure> m_config{std::make_shared<ConfigStructure>(makeDefaultConfig())};
+    std::shared_ptr<const ConfigStructure> m_config{makeDefaultConfigStorage()};
     bool m_initialized{false};
 };
 

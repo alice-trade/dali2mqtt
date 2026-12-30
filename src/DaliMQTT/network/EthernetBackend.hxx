@@ -37,7 +37,9 @@ class EthernetBackend {
 
   private:
     static void ethEventHandler(void* arg, esp_event_base_t base, int32_t id, void* data);
+#if defined(CONFIG_DALI2MQTT_ETH_TYPE_SPI_W5500)
     esp_err_t setupW5500();
+#endif
 #if defined(CONFIG_DALI2MQTT_ETH_TYPE_INTERNAL_RMII)
     esp_err_t setupInternalRMII();
 #endif

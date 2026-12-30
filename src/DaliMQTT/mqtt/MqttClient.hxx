@@ -52,7 +52,7 @@ class MqttClient {
     void destroyClientLocked();
 
     mutable std::mutex m_mutex{};
-    std::unique_ptr<char[]> m_caCert{};
+    SharedHeapString<2048> m_caCert{};
     std::atomic<esp_mqtt_client_handle_t> m_clientHandle{nullptr};
     std::atomic<MqttStatus> m_status{MqttStatus::Disconnected};
     std::atomic<uint32_t> m_activeOps{0};

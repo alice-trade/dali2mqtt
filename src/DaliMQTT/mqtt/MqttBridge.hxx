@@ -104,7 +104,6 @@ class MqttBridge {
     static void bridgeTaskRunner(void* arg);
     void bridgeWorkerLoop();
 
-    static void haReplayTaskRunner(void* arg);
     static void configRebootTaskRunner(void* arg);
 
     void startAsyncBusOperation(DaliOperationStatus opStatus, const char* taskName, const char* startStatus,
@@ -158,7 +157,7 @@ class MqttBridge {
 
     mutable std::mutex m_arenaMutex{};
     mutable memory::StaticArena<10240> m_bridgeArena{};
-    mutable std::atomic<bool> m_replayInProgress{false};
+    mutable int64_t m_haReplayAtUs{0};
     mutable std::atomic<bool> m_initialSyncPending{false};
 
     etl::string<64> m_baseTopic{"dali_bridge"};

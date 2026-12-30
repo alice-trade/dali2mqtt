@@ -107,6 +107,7 @@ esp_err_t MqttBridge::start() {
     }
 
     abortPendingRx();
+    m_haReplayAtUs = 0;
     m_ota.setProgressCallback(&onOtaProgressChanged, this);
     m_mqtt.setConnectedCallback(&onMqttConnectedBridge, this);
     m_mqtt.setDataCallback(&onMqttDataReceivedBridge, this);
@@ -148,6 +149,7 @@ void MqttBridge::stop() {
     if (TaskHandle_t task = m_taskHandle.exchange(nullptr, std::memory_order_acq_rel)) {
         vTaskDelete(task);
     }
+    m_haReplayAtUs = 0;
 }
 
 void MqttBridge::publishHomeAssistantDiscovery() const {
@@ -524,9 +526,15 @@ void MqttBridge::bridgeWorkerLoop() {
 
     while (m_running.load(std::memory_order_acquire)) {
         if (m_initialSyncPending.exchange(false, std::memory_order_acq_rel)) {
+            m_haReplayAtUs = 0;
             if (m_config.get()->hassDiscoveryEnabled) {
                 publishHomeAssistantDiscovery();
             }
+            replayAllCachedStates();
+        }
+
+        if (m_haReplayAtUs > 0 && esp_timer_get_time() >= m_haReplayAtUs) {
+            m_haReplayAtUs = 0;
             replayAllCachedStates();
         }
 
@@ -616,14 +624,6 @@ void MqttBridge::publishRawMonitorFrame(const DaliRawFrame& frame) const {
     m_mqtt.publish(monTopic, payload, 0, false);
 }
 
-void MqttBridge::haReplayTaskRunner(void* arg) {
-    auto* self = static_cast<MqttBridge*>(arg);
-    vTaskDelay(pdMS_TO_TICKS(300));
-    self->replayAllCachedStates();
-    self->m_replayInProgress.store(false);
-    vTaskDelete(nullptr);
-}
-
 void MqttBridge::configRebootTaskRunner(void*) {
     vTaskDelay(pdMS_TO_TICKS(1000));
     esp_restart();
@@ -645,13 +645,13 @@ void MqttBridge::startAsyncBusOperation(const DaliOperationStatus opStatus, cons
 
 void MqttBridge::handleHomeAssistantStatus(std::string_view payload) const {
     if (payload == "online") {
-        if (m_replayInProgress.exchange(true)) {
-            ESP_LOGW(TAG, "HA state replay already in progress, ignoring duplicate birth message.");
+        if (m_haReplayAtUs != 0) {
+            ESP_LOGW(TAG, "HA state replay already scheduled, ignoring duplicate birth message.");
             return;
         }
 
+        m_haReplayAtUs = esp_timer_get_time() + 300'000;
         ESP_LOGI(TAG, "Home Assistant is ONLINE (Birth Message received). Scheduling state replay...");
-        xTaskCreate(haReplayTaskRunner, "ha_replay_task", 4096, const_cast<MqttBridge*>(this), 3, nullptr);
 
     } else if (payload == "offline") {
         ESP_LOGW(TAG, "Home Assistant is OFFLINE (LWT)");
@@ -1664,9 +1664,21 @@ void MqttBridge::publishDeviceGroups(const DaliLongAddress_t longAddr, const Gro
 }
 
 void MqttBridge::publishAllDeviceGroups() const {
-    const auto assignments = m_daliRegistry.getGroupAssignments();
-    for (const auto& [longAddr, mask] : assignments) {
-        publishDeviceGroups(longAddr, mask);
+    struct GroupEntry {
+        DaliLongAddress_t longAddr;
+        uint16_t maskBits;
+    };
+
+    GroupEntry entries[GroupAssignments::MAX_SIZE]{};
+    size_t count = 0;
+    m_daliRegistry.forEachGroupAssignment([&](const DaliLongAddress_t longAddr, const GroupMask& mask) {
+        if (count < GroupAssignments::MAX_SIZE) {
+            entries[count++] = GroupEntry{.longAddr = longAddr, .maskBits = static_cast<uint16_t>(mask.to_ulong())};
+        }
+    });
+
+    for (size_t i = 0; i < count; ++i) {
+        publishDeviceGroups(entries[i].longAddr, GroupMask(entries[i].maskBits));
         vTaskDelay(pdMS_TO_TICKS(2));
     }
 }

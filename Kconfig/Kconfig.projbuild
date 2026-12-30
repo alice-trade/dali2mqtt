@@ -99,7 +99,7 @@ menu "DALI MQTT Bridge Settings"
 
                 config DALI2MQTT_ETH_SPI_RST_PIN
                     int "Reset (RST) GPIO (-1 if unused)"
-                    default 14
+                    default -1
 
                 config DALI2MQTT_ETH_SPI_CLOCK_MHZ
                     int "SPI Clock Speed (MHz)"

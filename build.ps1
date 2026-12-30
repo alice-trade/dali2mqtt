@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param (
     [Parameter(Position = 0)]
-    [ValidateSet("app", "flash", "monitor", "menuconfig", "clean", "test-flash", "unit-test", "integration", "")]
+    [ValidateSet("app", "flash", "monitor", "menuconfig", "clean", "test-flash", "unit-test", "integration", "lint", "cppcheck", "")]
     [string]$Command = "",
 
     [Alias("t")]
@@ -12,6 +12,9 @@ param (
 
     [Alias("d")]
     [string]$CustomBuildDir = "",
+
+    [Alias("i")]
+    [switch]$Interactive,
 
     [Alias("h")]
     [switch]$Help
